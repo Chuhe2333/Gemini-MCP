@@ -1,0 +1,24 @@
+# Local secrets and generated runtime configs (NEVER commit these!)
+oauth-credentials.json
+remote.toml
+wrangler.toml
+.env
+.env.*
+.dev.vars
+*.pem
+*.key
+
+# Logs, backups, and temp files
+*.log
+*.bak
+*.tmp
+*.swp
+
+# Dependencies and build artifacts
+node_modules/
+__pycache__/
+*.py[cod]
+.wrangler/
+.venv/
+venv/
+dist/

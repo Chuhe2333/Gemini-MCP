@@ -1,0 +1,19 @@
+name = "gemini-mcp-oauth"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Bind your custom domain route in Cloudflare Dashboard or uncomment below:
+# routes = [
+#   { pattern = "mcp.example.com/*", zone_name = "example.com" }
+# ]
+
+# Optional display name shown on the OAuth consent page:
+# [vars]
+# DEVICE_NAME = "Gemini MCP"
+
+# Required secrets (set via `wrangler secret put <NAME>` or Cloudflare MCP):
+# - OAUTH_CLIENT_ID
+# - OAUTH_CLIENT_SECRET
+# - ADMIN_PASSWORD
+# - SIGNING_SECRET
+# - UPSTREAM_AUTH_KEY
