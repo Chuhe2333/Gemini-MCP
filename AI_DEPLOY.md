@@ -1,13 +1,24 @@
 # Gemini MCP — AI 自动部署执行文档（AI_DEPLOY.md）
 
-> 本文档专为 AI 助手（Gemini / Claude / Codex 等）编写。用户可以直接将本文件或仓库链接发给 AI，由 AI 按步骤自动完成部署。
+> 本文档专为 AI 助手（Gemini / Claude / Codex 等）编写。**当用户直接把本项目链接 `https://github.com/Chuhe2333/Gemini-MCP` 发给你并要求部署时**，请直接按本文件执行完整自动化部署流程。
+
+## AI 收到仓库链接后的默认启动动作
+
+当用户只粘贴了 `https://github.com/Chuhe2333/Gemini-MCP`（或附带“帮我部署这个项目”）时，请依次执行：
+
+1. **先拉取或读取仓库文件**：读取 `AI_DEPLOY.md`、`worker.js`、`generate-secrets.py` / `generate-secrets.ps1`、`oauth-credentials.example.json`、`remote.example.toml`、`serve_named.py` 等文件。
+2. **检查 Cloudflare MCP 连接**：确认已连接 Cloudflare MCP（Cloudflare Api），否则提示用户先添加后再继续。
+3. **确认域名与子域名**：列出账户 Zones，请用户确认主域名、子域名（默认推荐 `mcp.<domain>`）和端口（默认 `8000`）。
+4. **自动生成 CSPRNG 密钥（已有绝不覆盖）**：使用内置脚本或 CSPRNG 自动生成缺失/空的密钥，严格保留已有非空密钥。
+5. **配置 Tunnel / DNS / Worker**：按步骤创建或复用 Tunnel、配置 Ingress 与 Proxied CNAME、部署 `worker.js`、补全缺失 Secret、绑定 Route。
+6. **启动并验证**：启动本地 MCP 服务与 `cloudflared`，验证公网 HTTPS 健康检查与 OAuth 元数据端点，并引导用户在 Gemini 中完成连接。
 
 ## 安全红线（执行前必读）
 
 1. **严禁覆盖或删除用户无关的 Cloudflare 资源**（其他 Worker、DNS 记录、Tunnel、Route）。
 2. **严禁将密钥提交到 Git 或公开展示**（`oauth-credentials.json`、`remote.toml` 已在 `.gitignore` 中排除）。
 3. **涉及修改 DNS / Tunnel / Worker / 本地系统服务前**，先向用户确认所选域名与子域名（例如 `mcp.<domain>`）。
-4. **密钥必须由本地 CSPRNG 脚本随机生成**，不要使用固定示例值或弱密码。
+4. **密钥必须由本地 CSPRNG 脚本随机生成**，不要使用固定示例值或弱密码；仓库模板中所有密钥字段必须保持为空字符串 `""`。
 5. **已有密钥绝不覆盖**：若本地 `oauth-credentials.json`、`remote.toml` 或 Cloudflare Worker 中已存在非空密钥，默认必须原样保留，仅补全缺失/空字段；仅在用户明确要求轮换时才可使用 `--force` / `-Force` 覆盖。
 
 ---
@@ -49,7 +60,7 @@
     ```bash
     python3 generate-secrets.py --domain "mcp.<domain>" --port 8000
     ```
-  - 若已存在文件需要轮换密钥，追加 `-Force`（PowerShell）或 `--force`（Python）；预览不写入可使用 `-DryRun` / `--dry-run`。
+  - 默认会**原样保留已有非空密钥**，仅补全缺失/空字段。若已存在文件需要主动轮换密钥，追加 `-Force`（PowerShell）或 `--force`（Python）；预览不写入可使用 `-DryRun` / `--dry-run`。
 
 - **备选方式（远程执行或无法直接运行脚本时）**：AI 直接调用内置 CSPRNG 命令生成随机值（例如 Python `secrets.token_urlsafe()` / `secrets.token_hex()` 或 PowerShell `RandomNumberGenerator.Fill()`），确保强度不低于以下要求：
   - `oauth_client_id`：`gemini-mcp-` + 16 位随机十六进制字符（8 字节）
