@@ -5,12 +5,12 @@
 
 ## 一键部署（把项目链接直接扔给 AI）
 
-只需先在你的 AI 助手（Gemini / Claude / Codex 等）中连接 **Cloudflare MCP（Cloudflare Api）**，然后把本项目链接直接发给 AI，它就会自动读取 [`AI_DEPLOY.md`](./AI_DEPLOY.md) 并完成全部部署流程（查询域名、CSPRNG 自动生成密钥且不覆盖已有密钥、配置 Tunnel/DNS、部署 OAuth Worker 与验证）。
+只需先在你的 AI 助手（Gemini / Claude / Codex 等）中连接 **Cloudflare MCP（Cloudflare Api）**，然后把本项目链接直接发给 AI，它就会自动读取 [`DEPLOY.md`](./DEPLOY.md) 并完成全部部署流程（查询域名、CSPRNG 自动生成密钥且不覆盖已有密钥、配置 Tunnel/DNS、部署 OAuth Worker 与验证）。
 
 可直接复制发送这一句：
 
 ```text
-请读取 https://github.com/Chuhe2333/Win-MCP-Bridge 的 AI_DEPLOY.md 并帮我部署 Gemini MCP
+请读取 https://github.com/Chuhe2333/Win-MCP-Bridge 的 DEPLOY.md 并帮我部署 Gemini MCP
 ```
 
 > 也可以只丢链接 `https://github.com/Chuhe2333/Win-MCP-Bridge`，告诉 AI「帮我部署这个项目」。
@@ -22,13 +22,13 @@
 - **一键随机密钥**：提供零依赖 `generate-secrets.ps1` 与 `generate-secrets.py`，使用 CSPRNG 自动生成全部密钥并写入 `.gitignore` 忽略文件（已有非空密钥默认不覆盖）。
 - **自带图标与设备名**：Worker 内置 `/icon.png`，`serve_named.py` 自动识别设备名并注入图标 URL。
 - **可选局域网 / IPv6 P2P 桥接（支持原生 TLS + 指纹固定）**：`lan-bridge/` 提供伴生脚本，监听 `8001` 端口并通过 `_mcp._tcp.local.` 自动发现对端设备（复用 `[server].auth_key`，支持共享自签名证书 + SHA-256 指纹固定）。
-- **AI 自动部署文档**：详见 [`AI_DEPLOY.md`](./AI_DEPLOY.md)，可直接通过项目链接交给 AI 助手按步骤完成部署。
+- **AI 自动部署文档**：详见 [`DEPLOY.md`](./DEPLOY.md)，可直接通过项目链接交给 AI 助手按步骤完成部署。
 
 ## 文件说明
 
 | 文件 | 用途 |
 | --- | --- |
-| `AI_DEPLOY.md` | 给 AI 助手执行的完整自动部署指南（含单机/多机与 TLS 部署） |
+| `DEPLOY.md` | 给 AI 助手执行的完整自动部署指南（含单机/多机与 TLS 部署） |
 | `worker.js` | Cloudflare Worker OAuth 2.1 代理与 `/icon.png` 图标服务 |
 | `generate-secrets.ps1` | Windows PowerShell 零依赖随机密钥生成脚本 |
 | `generate-secrets.py` | Python 3 零依赖随机密钥生成脚本 |
@@ -56,7 +56,7 @@ python3 generate-secrets.py --domain "mcp.yourdomain.com" --port 8000
 
 - **复用密钥**：自动读取本地 `remote.toml` 中的 `[server].auth_key`，使用常量时间（`hmac.compare_digest`）校验 `Authorization: Bearer <token>`；密钥缺失或为空时直接报错退出。
 - **双栈监听与白名单**：默认双栈监听 `[::]:8001`（`IPV6_V6ONLY=0`，失败时自动回退至 `0.0.0.0`）并转发至 `127.0.0.1:8000`。IPv4 允许 RFC 1918 私有局域网、回环及可选 Cloudflare Mesh / CGNAT 网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`、`100.96.0.0/12`，自动解包 `::ffff:x.x.x.x`，公网 IPv4 返回 `403`）；IPv6 允许 `::1/128`、`fc00::/7`、`fe80::/10` 及全球单播 `2000::/3`（严格受 TLS 与共享 Bearer Token 常量时间校验保护）。
-- **可选原生 TLS + 共享自签名证书指纹固定**：在 `lan-bridge/tls/`（或 `remote.toml` 同级 `tls/`）放入共享的 `bridge.crt`、`bridge.key` 与 `pinned_sha256.txt` 后，桥接端自动启用 TLS 1.2+（工作线程内握手，避免明文或挂起连接阻塞），客户端自动走 `https://` 并在发送任何 HTTP 请求及 `Authorization` 头前执行常量时间 DER 证书 SHA-256 指纹校验；不依赖公网 IP SAN，适合动态 IPv6 前缀与多机横向扩展（新增设备仅需复制同一套 3 个文件，详见 [`AI_DEPLOY.md`](./AI_DEPLOY.md)）。
+- **可选原生 TLS + 共享自签名证书指纹固定**：在 `lan-bridge/tls/`（或 `remote.toml` 同级 `tls/`）放入共享的 `bridge.crt`、`bridge.key` 与 `pinned_sha256.txt` 后，桥接端自动启用 TLS 1.2+（工作线程内握手，避免明文或挂起连接阻塞），客户端自动走 `https://` 并在发送任何 HTTP 请求及 `Authorization` 头前执行常量时间 DER 证书 SHA-256 指纹校验；不依赖公网 IP SAN，适合动态 IPv6 前缀与多机横向扩展（新增设备仅需复制同一套 3 个文件，详见 [`DEPLOY.md`](./DEPLOY.md)）。
 - **三级连接优先级**：`lan_mcp_client.py` 按 **IPv6 P2P 直连**（双方均具备 `2000::/3` 全球单播 IPv6 时）→ **LAN IPv4 / mDNS**（`_mcp._tcp.local.`）→ **可选 Cloudflare HTTPS 兜底**（通过 `--cf-url` / `CF_MCP_URL` / 可选 `peers.json` 指定，始终走系统 CA 与主机名校验）自动回退；`/lan/health` 返回 `global_ipv6`、`dual_stack`、`tls`、`tls_version`、`tls_cipher` 与 `cert_sha256`。
 - **大文件传输建议**：对于数 GB 级的大文件，建议通过 **MCP 协同触发局域网流式 HTTP/HTTPS 磁盘到磁盘直传**（而非将文件编码为 base64 塞入 MCP JSON-RPC 响应），传输完成后再核对字节大小与 SHA-256。
 - **实测参考**：千兆局域网环境下（有线主机 → Wi-Fi 客户端，4 MiB 分块流式传输）传输 **9.11 GB (8.49 GiB)** ISO 耗时 **84.7 s**，平均速度 **107.6 MB/s (102.6 MiB/s / ~861 Mbps)**，字节大小与 SHA-256 完全一致。

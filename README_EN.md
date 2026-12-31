@@ -5,12 +5,12 @@ Securely expose your local Windows MCP (`windows-mcp`) over public HTTPS via **C
 
 ## One-Click Deployment (Just Paste the Repo URL to Your AI)
 
-Simply connect **Cloudflare MCP (Cloudflare Api)** in your AI assistant (Gemini / Claude / Codex, etc.) and send it this repository URL. It will automatically read [`AI_DEPLOY.md`](./AI_DEPLOY.md) and walk through the full deployment process (listing domains, generating secrets via CSPRNG without overwriting existing ones, configuring Tunnel/DNS, deploying the OAuth Worker, and verifying the setup).
+Simply connect **Cloudflare MCP (Cloudflare Api)** in your AI assistant (Gemini / Claude / Codex, etc.) and send it this repository URL. It will automatically read [`DEPLOY.md`](./DEPLOY.md) and walk through the full deployment process (listing domains, generating secrets via CSPRNG without overwriting existing ones, configuring Tunnel/DNS, deploying the OAuth Worker, and verifying the setup).
 
 You can copy and send this prompt directly:
 
 ```text
-Please read AI_DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and help me deploy Gemini MCP
+Please read DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and help me deploy Gemini MCP
 ```
 
 > Or simply paste `https://github.com/Chuhe2333/Win-MCP-Bridge` and ask your AI to "deploy this project for me."
@@ -22,13 +22,13 @@ Please read AI_DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and he
 - **One-Click Random Secrets**: Includes zero-dependency `generate-secrets.ps1` and `generate-secrets.py` scripts that generate all secrets using a CSPRNG and write them to `.gitignore`-excluded files (existing non-empty secrets are preserved by default).
 - **Built-in Icon & Device Name**: The Worker serves `/icon.png`, and `serve_named.py` automatically detects the hostname and injects the icon URL.
 - **Optional LAN / IPv6 P2P Bridge (Native TLS + Fingerprint Pinning)**: `lan-bridge/` provides companion scripts on port `8001` with `_mcp._tcp.local.` auto-discovery, reusing `[server].auth_key` and optionally securing direct traffic with a shared self-signed certificate + SHA-256 fingerprint pinning.
-- **AI Auto-Deploy Guide**: See [`AI_DEPLOY.md`](./AI_DEPLOY.md) for the step-by-step instructions your AI assistant can follow directly from the repo link.
+- **AI Auto-Deploy Guide**: See [`DEPLOY.md`](./DEPLOY.md) for the step-by-step instructions your AI assistant can follow directly from the repo link.
 
 ## File Overview
 
 | File | Purpose |
 | --- | --- |
-| `AI_DEPLOY.md` | Full automated deployment guide for AI assistants (single-machine, multi-machine, and TLS) |
+| `DEPLOY.md` | Full automated deployment guide for AI assistants (single-machine, multi-machine, and TLS) |
 | `worker.js` | Cloudflare Worker OAuth 2.1 proxy and `/icon.png` icon endpoint |
 | `generate-secrets.ps1` | Zero-dependency Windows PowerShell random secret generator |
 | `generate-secrets.py` | Zero-dependency Python 3 random secret generator |
@@ -56,7 +56,7 @@ For direct peer-to-peer MCP access across devices without going through the publ
 
 - **Shared Auth Token**: Reads `[server].auth_key` from your local `remote.toml` and validates `Authorization: Bearer <token>` in constant time (`hmac.compare_digest`). Fails fast if the key is missing or empty.
 - **Dual-Stack & Allowlist**: Listens dual-stack on `[::]:8001` (`IPV6_V6ONLY=0`, falling back to `0.0.0.0` only if dual-stack bind fails) and forwards to `127.0.0.1:8000`. IPv4 allows RFC 1918 private LAN, loopback, and optional Cloudflare Mesh / CGNAT ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `100.96.0.0/12`, unwrapping `::ffff:x.x.x.x` and rejecting public IPv4 with `403`); IPv6 allows `::1/128`, `fc00::/7`, `fe80::/10`, and global unicast `2000::/3` (strictly guarded by TLS and the shared Bearer token check).
-- **Optional Native TLS + Shared Cert Fingerprint Pinning**: Place a shared `bridge.crt`, `bridge.key`, and `pinned_sha256.txt` inside `lan-bridge/tls/` (or `tls/` next to `remote.toml`). The bridge automatically enables TLS 1.2+ (performing the handshake on worker threads so plain-HTTP or stalled clients cannot block the accept loop), while the client defaults to `https://` and verifies the peer DER certificate SHA-256 fingerprint in constant time *before* sending any HTTP request or `Authorization` header. Because pinning does not depend on public IP SANs, it works smoothly with dynamic IPv6 prefixes and scales to new devices simply by copying the same 3 files (see [`AI_DEPLOY.md`](./AI_DEPLOY.md)).
+- **Optional Native TLS + Shared Cert Fingerprint Pinning**: Place a shared `bridge.crt`, `bridge.key`, and `pinned_sha256.txt` inside `lan-bridge/tls/` (or `tls/` next to `remote.toml`). The bridge automatically enables TLS 1.2+ (performing the handshake on worker threads so plain-HTTP or stalled clients cannot block the accept loop), while the client defaults to `https://` and verifies the peer DER certificate SHA-256 fingerprint in constant time *before* sending any HTTP request or `Authorization` header. Because pinning does not depend on public IP SANs, it works smoothly with dynamic IPv6 prefixes and scales to new devices simply by copying the same 3 files (see [`DEPLOY.md`](./DEPLOY.md)).
 - **3-Tier Connection Priority**: `lan_mcp_client.py` falls back across **IPv6 P2P** (when both peers have `2000::/3` global unicast IPv6) → **LAN IPv4 / mDNS** (`_mcp._tcp.local.`) → **optional Cloudflare HTTPS** (via `--cf-url`, `CF_MCP_URL`, or an optional local `peers.json`, always using standard system CA + hostname verification); `/lan/health` reports `global_ipv6`, `dual_stack`, `tls`, `tls_version`, `tls_cipher`, and `cert_sha256`.
 - **Large File Transfer**: For multi-GB files, prefer **MCP-coordinated streaming HTTP/HTTPS disk-to-disk transfer** rather than passing base64/JSON-RPC payloads through MCP tool responses, then verify exact byte size and SHA-256.
 - **Real-World LAN Benchmark**: Transferring a **9.11 GB (8.49 GiB)** ISO over a gigabit LAN (wired host → Wi-Fi client, 4 MiB chunks) completed in **84.7 s** at **107.6 MB/s (102.6 MiB/s / ~861 Mbps)** with exact byte-size and SHA-256 match.
