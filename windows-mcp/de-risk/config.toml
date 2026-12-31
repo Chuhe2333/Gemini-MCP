@@ -1,0 +1,36 @@
+# Hardened Windows-MCP configuration for `~/.windows-mcp/config.toml`
+# Recommended defaults prioritize least privilege and local-only execution.
+# CLI flags still override these values; restart the server after changing them.
+
+[server]
+# Local stdio only: no network listener or port exposure.
+transport = "stdio"
+language = "zh-CN"
+# Used only if HTTP transport is later enabled explicitly for a hardened remote setup.
+host = "127.0.0.1"
+port = 8000
+stateless_http = false
+allow_insecure_remote = false
+
+[security]
+# Keep empty for stdio. For remote HTTP, add explicit CIDRs and TLS + strong auth key.
+ip_allowlist = []
+cors_origins = []
+
+[tools]
+# Least privilege: disable arbitrary shell, registry, process, clipboard,
+# outbound scraping, and toast notifications unless explicitly needed.
+# Use `--tools "Screenshot,Snapshot,Click,Type,Scroll,Move,Shortcut,Wait,WaitFor,ControlStatus"` for an even narrower allowlist.
+exclude = ["PowerShell", "Registry", "Process", "Clipboard", "Scrape", "Notification"]
+
+[control]
+enabled = true
+# strict gates all tools except ControlStatus until user consent or idle timeout.
+# Use "balanced" if strict is too intrusive for interactive desktop work.
+policy = "strict"
+# Wait longer after user takeover before AI can resume control.
+idle_timeout_seconds = 30.0
+# Give the user 30 seconds (instead of 10) to Allow/Deny before unattended auto-allow.
+consent_countdown_seconds = 30
+# Smaller physical-mouse movement triggers takeover (40-2000 device units; default 500).
+mouse_takeover_units = 200

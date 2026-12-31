@@ -81,7 +81,9 @@ python lan-bridge/lan_mcp_client.py health --peer LAPTOP-01
 ```
 
 - **Dual Auth on Worker (Cloudflare Fallback)**: `worker.js` accepts either a valid OAuth 2.1 access token or a constant-time match of `UPSTREAM_AUTH_KEY` (`timingSafeEqualStr`) on `/mcp`. Add a local `peers.json` next to `remote.toml` (e.g., `{"LAPTOP-01": {"cf_url": "https://mcp-peer.example.com/mcp"}}`) to enable the 3rd-tier public HTTPS fallback.
-- **MCP `stdio` Proxy (Zero Secrets in Client Config)**: `lan-bridge/lan_mcp_stdio.py` lets clients such as Antigravity reference clean hostnames without `-MCP` suffixes (e.g., `DESKTOP-01` / `LAPTOP-01`) in `mcp_config.json`, reading `auth_key` and the pinned SHA-256 fingerprint from local files at runtime across all 3 tiers (see [`DEPLOY.md`](./DEPLOY.md)).
+- **MCP `stdio` Proxy & `@<HOST>` Plugin (Zero Secrets)**: `lan-bridge/lan_mcp_stdio.py` lets Antigravity use clean `<HOST>` names without `-MCP` suffixes in `mcp_config.json` (hot-reloaded, e.g., `DESKTOP-01` / `LAPTOP-01`), reading `auth_key` and the pinned SHA-256 fingerprint at runtime across all 3 tiers. Pairing it with `%USERPROFILE%\.gemini\config\plugins\<HOST>\` (`plugin.json`, `./assets/icon.svg`, and `rules\<HOST>.md`) shows the host with a Windows icon in `@` without polluting `/` (see [`DEPLOY.md`](./DEPLOY.md)).
 > **Mihomo / Clash Fake-IP Tip**: Auto-detection excludes `198.18.0.0/15` virtual TUN addresses. If your host has multiple virtual adapters (e.g., Hyper-V or VMware), pass `--lan-ip <physical-lan-ip>` or `--subnet-prefix <prefix>` (or set `LAN_MCP_IP` / `LAN_MCP_SUBNET`) so mDNS binds to your physical LAN interface.
 
 > **Security Notice**: All secret fields in repository templates are left empty (`""`). Never commit `oauth-credentials.json`, `remote.toml`, `bridge.key`, `bridge.crt`, or any real secrets to a public repository.
+
+- **Bundled Hardened `windows-mcp/`**: This repository bundles the de-risked `Windows-MCP` codebase (`de-risk-hardening`: telemetry opt-in / default off, embedded third-party PostHog key removed) under [`./windows-mcp/`](./windows-mcp/). Install via `uv tool install --force ./windows-mcp`.

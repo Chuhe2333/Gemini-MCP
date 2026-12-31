@@ -318,7 +318,59 @@ python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01 --tls-pin 0000000000
 }
 ```
 
-> 若客户端支持全局规则或技能（例如 Antigravity 的 `~/.gemini/GEMINI.md` 或 `~/.gemini/config/skills/<HOST>/SKILL.md`），可添加简短路由说明将 `@DESKTOP-01` / `@LAPTOP-01` 明确指向对应 MCP 服务器名。
+`mcp_config.json` 中的服务器名建议直接使用 `<HOST>`（不要加 `-MCP` 后缀），以便与插件名和 `@<HOST>` 保持一致。Antigravity 会热加载 `mcp_config.json`；插件变更后建议重载或重启 Antigravity 生效。
+
+##### 可选：为 Antigravity 配置带图标的 `@<HOST>` 插件（仅显示在 `@`，不污染 `/`）
+
+在 `%USERPROFILE%\.gemini\config\plugins\<HOST>\` 下创建以下结构（`assets\logo.svg` 直接复用本仓库的 `./assets/icon.svg`）：
+
+```text
+%USERPROFILE%\.gemini\config\plugins\<HOST>\
+├── plugin.json
+├── assets\
+│   └── logo.svg
+└── rules\
+    └── <HOST>.md
+```
+
+`plugin.json`：
+
+```json
+{
+  "name": "<HOST>",
+  "displayName": "<HOST>",
+  "version": "1.0.0",
+  "description": "目标主机 <HOST> — 将桌面、文件、PowerShell、进程等操作路由到 MCP 服务器 <HOST>",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "@<HOST>"
+  ]
+}
+```
+
+`rules\<HOST>.md`：
+
+```markdown
+---
+trigger: model_decision
+description: 目标主机 <HOST> — 将桌面、文件、PowerShell、进程等操作路由到 MCP 服务器 <HOST>
+---
+
+# @<HOST>
+
+当用户提及 `@<HOST>`、`<HOST>` 或引用此插件时，将对应的 Windows 主机操作严格路由到 MCP 服务器 **`<HOST>`**。
+```
+
+同时可在 `%USERPROFILE%\.gemini\GEMINI.md` 中保留简短全局路由说明（`@DESKTOP-01` → `DESKTOP-01`，`@LAPTOP-01` → `LAPTOP-01`）。
+
+> **为什么使用插件 + `rules\` 而不是 `skills\`？**
+> - 独立 `~/.gemini/config/skills/<HOST>/SKILL.md` 不支持图标字段，且不会出现在 Antigravity 的 `@` 菜单中；
+> - 仅含 `plugin.json` 与 `assets\logo.svg` 的空插件没有注册任何能力组件，会被 `@` 菜单过滤掉；
+> - 在插件内使用 `skills\` 会同时把 `<HOST>` 塞进 `/` 斜杠菜单，而改用 `rules\<HOST>.md`（`trigger: model_decision`）既能让插件带图标出现在 `@` 菜单，又能保持 `/` 菜单干净。
+
+
+> **内置去风险版 `windows-mcp/`**：本仓库 `./windows-mcp/` 目录已包含加固版 `Windows-MCP`（默认 `ANONYMIZED_TELEMETRY=false`、`POSTHOG_API_KEY=""`，无内置第三方 Key）。部署时可直接执行 `uv tool install --force ./windows-mcp`，并在 `start-remote.cmd` 中追加 `set ANONYMIZED_TELEMETRY=false`；若重装后 `lan_mcp_bridge.py` 缺少 `zeroconf`，再执行 `uv pip install --python <工具环境python.exe> "zeroconf>=0.132.0"`。
+
 ### B.7 AI 必读注意事项（Gotchas）
 
 - **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；若使用 Cloudflare Mesh / `100.96.0.0/12` 等网段，需在 TUN 配置中将其加入 `route-exclude-address`。主机有多块虚拟网卡时，可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡。
