@@ -1,4 +1,4 @@
-<h1><img src="./assets/icon.svg" alt="Windows" width="28" height="28" align="absmiddle">&nbsp;Gemini MCP</h1>
+<h1 align="center"><img src="./assets/icon.svg" alt="Windows" width="28" height="28" align="absmiddle">&nbsp;Gemini MCP</h1>
 
 通过 **Cloudflare Tunnel + Cloudflare Worker（OAuth 2.1 代理）**，安全地将本地 Windows MCP（`windows-mcp`）暴露到公网 HTTPS，并接入 Google Gemini 自定义连接器。
 
