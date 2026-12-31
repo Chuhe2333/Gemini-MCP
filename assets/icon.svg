@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Windows icon">
+  <defs>
+    <linearGradient id="win-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4fbaea"/>
+      <stop offset="50%" stop-color="#147ed3"/>
+      <stop offset="100%" stop-color="#2555ad"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#win-grad)" d="M24 14h38v48H14V24a10 10 0 0 1 10-10z"/>
+  <path fill="url(#win-grad)" d="M66 14h38a10 10 0 0 1 10 10v38H66V14z"/>
+  <path fill="url(#win-grad)" d="M14 66h48v48H24a10 10 0 0 1-10-10V66z"/>
+  <path fill="url(#win-grad)" d="M66 66h48v38a10 10 0 0 1-10 10H66V66z"/>
+</svg>
