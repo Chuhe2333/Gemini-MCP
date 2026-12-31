@@ -27,6 +27,29 @@
 
 ---
 
+## 步骤 0：环境前置检查与按需补齐（Prerequisites & Environment Bootstrap）
+
+> **执行原则**：先探测本机已有工具，**只补齐缺失项，严禁覆盖或重装已正常工作的环境**。
+
+| 组件 | 必需性 | 检测命令 | 缺失时安装命令（Windows PowerShell） |
+| --- | --- | --- | --- |
+| **`uv`** | 必需 / 推荐（管理 `windows-mcp` 与依赖） | `Get-Command uv -ErrorAction SilentlyContinue` | `winget install --id astral-sh.uv -e`（或 `irm https://astral.sh/uv/install.ps1 \| iex`） |
+| **Python 3.11+** | 必需 | `Get-Command python -ErrorAction SilentlyContinue` / `uv python list` | `uv python install 3.12`（或 `winget install --id Python.Python.3.12 -e`） |
+| **`cloudflared`** | 必需（公网 Tunnel） | `Get-Command cloudflared -ErrorAction SilentlyContinue` | `winget install --id Cloudflare.cloudflared -e` |
+| **Node.js LTS** | 可选（用 Cloudflare MCP 部署可跳过；使用 `wrangler` CLI 时需要） | `Get-Command node -ErrorAction SilentlyContinue` | `winget install --id OpenJS.NodeJS.LTS -e` |
+| **Git** | 可选（克隆仓库时需要） | `Get-Command git -ErrorAction SilentlyContinue` | `winget install --id Git.Git -e` |
+| **`zeroconf>=0.132.0`** | 仅多机互联（场景 B）必需 | `& "$env:APPDATA\uv\tools\windows-mcp\Scripts\python.exe" -c "import zeroconf"` | `uv pip install -r lan-bridge/requirements.txt`（或在 `windows-mcp` 环境内运行 `python -m pip install -r lan-bridge/requirements.txt`） |
+
+**安装后立即刷新当前终端 `PATH`（无需重启系统）：**
+
+```powershell
+$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+uv --version; cloudflared --version; python --version
+```
+
+> 若通过 `uv` 首次安装 `windows-mcp`，确保其位于默认工具路径 `%APPDATA%\uv\tools\windows-mcp\Scripts\python.exe`（`start-remote.cmd` 会优先探测该路径）。
+
+---
 ## 场景 A：单台机器部署（Single-Machine Deployment）
 
 > 若用户只连接一台 PC 到 Gemini，完成本节即可；**`lan-bridge/` 为可选项，单机场景可直接跳过**。
