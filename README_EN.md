@@ -1,4 +1,7 @@
-<h1 align="center"><img src="./assets/icon.svg" alt="Windows" width="44" height="44" align="absmiddle">&nbsp;Win-MCP-Bridge</h1>
+<p align="center">
+  <img src="./assets/icon.svg" width="96" height="96" alt="Windows" />
+</p>
+<h1 align="center">Win-MCP-Bridge</h1>
 <p align="center"><a href="./README.md">简体中文</a> | <a href="./README_EN.md">English</a></p>
 
 Securely expose your local Windows MCP (`windows-mcp`) over public HTTPS via **Cloudflare Tunnel + Cloudflare Worker (OAuth 2.1 proxy)** and connect it to MCP clients such as Google Gemini, Claude, or Codex as a custom connector.

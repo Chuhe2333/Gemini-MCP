@@ -1,4 +1,7 @@
-<h1 align="center"><img src="./assets/icon.svg" alt="Windows" width="44" height="44" align="absmiddle">&nbsp;Win-MCP-Bridge</h1>
+<p align="center">
+  <img src="./assets/icon.svg" width="96" height="96" alt="Windows" />
+</p>
+<h1 align="center">Win-MCP-Bridge</h1>
 <p align="center"><a href="./README.md">简体中文</a> | <a href="./README_EN.md">English</a></p>
 
 通过 **Cloudflare Tunnel + Cloudflare Worker（OAuth 2.1 代理）**，安全地将本地 Windows MCP（`windows-mcp`）暴露到公网 HTTPS，并接入 Google Gemini / Claude / Codex 等支持自定义连接器的 MCP 客户端。
