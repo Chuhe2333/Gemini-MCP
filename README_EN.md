@@ -56,6 +56,8 @@ For direct peer-to-peer MCP access across devices on the same LAN, run the optio
 
 - **Shared Auth Token**: Reads `[server].auth_key` from your local `remote.toml` and validates `Authorization: Bearer <token>` in constant time (`hmac.compare_digest`). Fails fast if the key is missing or empty.
 - **Port & Allowlist**: Listens on port `8001` (forwarding to `127.0.0.1:8000`) and restricts access to RFC 1918 private LAN and loopback ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `::1/128`), unwrapping IPv4-mapped IPv6 addresses and rejecting everything else with `403`.
+- **Large File Transfer**: For multi-GB files, prefer **MCP-coordinated streaming HTTP disk-to-disk transfer** rather than passing base64/JSON-RPC payloads through MCP tool responses, then verify exact byte size and SHA-256.
+- **Real-World LAN Benchmark**: Transferring a **9.11 GB (8.49 GiB)** ISO over a gigabit LAN (wired host → Wi-Fi client, 4 MiB chunks) completed in **84.7 s** at **107.6 MB/s (102.6 MiB/s / ~861 Mbps)** with exact byte-size and SHA-256 match.
 - **Install Dependency**:
 
 ```powershell

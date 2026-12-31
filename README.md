@@ -56,6 +56,8 @@ python3 generate-secrets.py --domain "mcp.yourdomain.com" --port 8000
 
 - **复用密钥**：自动读取本地 `remote.toml` 中的 `[server].auth_key`，使用常量时间（`hmac.compare_digest`）校验 `Authorization: Bearer <token>`；密钥缺失或为空时直接报错退出。
 - **端口与白名单**：默认监听 `8001` 并转发至 `127.0.0.1:8000`，仅允许 RFC 1918 私有局域网与回环地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`、`::1/128`），支持 IPv4-mapped IPv6 解包，非白名单返回 `403`。
+- **大文件传输建议**：对于数 GB 级的大文件，建议通过 **MCP 协同触发局域网流式 HTTP 磁盘到磁盘直传**（而非将文件编码为 base64 塞入 MCP JSON-RPC 响应），传输完成后再核对字节大小与 SHA-256。
+- **实测参考**：千兆局域网环境下（有线主机 → Wi-Fi 客户端，4 MiB 分块流式传输）传输 **9.11 GB (8.49 GiB)** ISO 耗时 **84.7 s**，平均速度 **107.6 MB/s (102.6 MiB/s / ~861 Mbps)**，字节大小与 SHA-256 完全一致。
 - **安装依赖**：
 
 ```powershell
