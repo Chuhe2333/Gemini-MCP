@@ -21,6 +21,7 @@
 - **本地隔离**：本地服务仅监听 `127.0.0.1:8000`，外网流量必须先通过 Worker OAuth 校验，再携带 `UPSTREAM_AUTH_KEY` 转发至隧道。
 - **一键随机密钥**：提供零依赖 `generate-secrets.ps1` 与 `generate-secrets.py`，使用 CSPRNG 自动生成全部密钥并写入 `.gitignore` 忽略文件（已有非空密钥默认不覆盖）。
 - **自带图标与设备名**：Worker 内置 `/icon.png`，`serve_named.py` 自动识别设备名并注入图标 URL。
+- **可选局域网桥接与 mDNS 发现**：`lan-bridge/` 提供伴生脚本，监听 `8001` 端口并通过 `_mcp._tcp.local.` 在局域网内自动发现对端设备（复用同一 `[server].auth_key` Token）。
 - **AI 自动部署文档**：详见 [`AI_DEPLOY.md`](./AI_DEPLOY.md)，可直接通过项目链接交给 AI 助手按步骤完成部署。
 
 ## 文件说明
@@ -37,6 +38,7 @@
 | `serve_named.py` | 包装 `windows-mcp`，注入主机名与图标 URL |
 | `start-remote.cmd` | 启动本地 MCP HTTP 服务 |
 | `fix-port-8000.cmd` / `fix-port-8000.ps1` | 清理占用 8000 端口的旧进程并重启 `Gemini-MCP` |
+| `lan-bridge/` | 可选局域网 MCP 桥接与 mDNS（`_mcp._tcp.local.`）自动发现脚本及依赖 |
 
 ## 手动生成密钥
 
@@ -47,5 +49,30 @@
 # 或 Python 3
 python3 generate-secrets.py --domain "mcp.yourdomain.com" --port 8000
 ```
+
+## 可选：局域网 MCP 桥接 + mDNS 自动发现
+
+如果你希望多台局域网设备直接互访而不经过公网，可在现有 `127.0.0.1:8000` 服务旁运行 `lan-bridge/` 伴生桥接（不修改、不重启原 Cloudflare Tunnel 服务）：
+
+- **复用密钥**：自动读取本地 `remote.toml` 中的 `[server].auth_key`，使用常量时间（`hmac.compare_digest`）校验 `Authorization: Bearer <token>`；密钥缺失或为空时直接报错退出。
+- **端口与白名单**：默认监听 `8001` 并转发至 `127.0.0.1:8000`，仅允许 RFC 1918 私有局域网与回环地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`、`::1/128`），支持 IPv4-mapped IPv6 解包，非白名单返回 `403`。
+- **安装依赖**：
+
+```powershell
+pip install -r lan-bridge/requirements.txt
+```
+
+- **启动与发现**：
+
+```powershell
+# 前台启动（也可直接双击 lan-bridge\start-lan-mcp.cmd 或静默启动 start-lan-mcp-hidden.vbs）
+python lan-bridge/lan_mcp_bridge.py
+
+# 发现局域网内其它 MCP 设备并探测健康状态 / 鉴权
+python lan-bridge/lan_mcp_client.py discover
+python lan-bridge/lan_mcp_client.py health --peer LAPTOP-01
+```
+
+> **Mihomo / Clash Fake-IP 提示**：脚本会自动排除 `198.18.0.0/15` 等虚拟 TUN 网段；若本机存在多块虚拟网卡（如 Hyper-V / VMware），可通过 `--lan-ip <物理局域网IP>` 或 `--subnet-prefix <网段前缀>`（例如环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET`）指定物理网卡 IP，确保 mDNS 绑定到真实局域网接口。
 
 > **安全提示**：仓库内所有模板密钥字段均留空（`""`）。切勿将 `oauth-credentials.json`、`remote.toml` 或任何真实密钥提交到公开仓库。

@@ -21,6 +21,7 @@ Please read AI_DEPLOY.md from https://github.com/Chuhe2333/Gemini-MCP and help m
 - **Local Isolation**: The local server listens only on `127.0.0.1:8000`. External traffic must pass the Worker's OAuth check first and is then forwarded through the tunnel with `UPSTREAM_AUTH_KEY`.
 - **One-Click Random Secrets**: Includes zero-dependency `generate-secrets.ps1` and `generate-secrets.py` scripts that generate all secrets using a CSPRNG and write them to `.gitignore`-excluded files (existing non-empty secrets are preserved by default).
 - **Built-in Icon & Device Name**: The Worker serves `/icon.png`, and `serve_named.py` automatically detects the hostname and injects the icon URL.
+- **Optional LAN Bridge & mDNS Discovery**: `lan-bridge/` provides companion scripts on port `8001` with `_mcp._tcp.local.` auto-discovery, reusing the same shared `[server].auth_key` token.
 - **AI Auto-Deploy Guide**: See [`AI_DEPLOY.md`](./AI_DEPLOY.md) for the step-by-step instructions your AI assistant can follow directly from the repo link.
 
 ## File Overview
@@ -37,6 +38,7 @@ Please read AI_DEPLOY.md from https://github.com/Chuhe2333/Gemini-MCP and help m
 | `serve_named.py` | Wrapper for `windows-mcp` that injects the hostname and icon URL |
 | `start-remote.cmd` | Launches the local MCP HTTP server |
 | `fix-port-8000.cmd` / `fix-port-8000.ps1` | Cleans up stale processes occupying port 8000 and restarts `Gemini-MCP` |
+| `lan-bridge/` | Optional LAN MCP bridge, mDNS (`_mcp._tcp.local.`) client, launchers, and `requirements.txt` |
 
 ## Generate Secrets Manually
 
@@ -47,5 +49,30 @@ Please read AI_DEPLOY.md from https://github.com/Chuhe2333/Gemini-MCP and help m
 # Or Python 3
 python3 generate-secrets.py --domain "mcp.yourdomain.com" --port 8000
 ```
+
+## Optional: LAN MCP Bridge + mDNS Auto-Discovery
+
+For direct peer-to-peer MCP access across devices on the same LAN, run the optional companion bridge under `lan-bridge/` alongside your existing `127.0.0.1:8000` service (without modifying or restarting your Cloudflare Tunnel):
+
+- **Shared Auth Token**: Reads `[server].auth_key` from your local `remote.toml` and validates `Authorization: Bearer <token>` in constant time (`hmac.compare_digest`). Fails fast if the key is missing or empty.
+- **Port & Allowlist**: Listens on port `8001` (forwarding to `127.0.0.1:8000`) and restricts access to RFC 1918 private LAN and loopback ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `::1/128`), unwrapping IPv4-mapped IPv6 addresses and rejecting everything else with `403`.
+- **Install Dependency**:
+
+```powershell
+pip install -r lan-bridge/requirements.txt
+```
+
+- **Run & Discover**:
+
+```powershell
+# Start the bridge (or use lan-bridge\start-lan-mcp.cmd / silent start-lan-mcp-hidden.vbs)
+python lan-bridge/lan_mcp_bridge.py
+
+# Discover peers over mDNS and check health / auth
+python lan-bridge/lan_mcp_client.py discover
+python lan-bridge/lan_mcp_client.py health --peer LAPTOP-01
+```
+
+> **Mihomo / Clash Fake-IP Tip**: Auto-detection excludes `198.18.0.0/15` virtual TUN addresses. If your host has multiple virtual adapters (e.g., Hyper-V or VMware), pass `--lan-ip <physical-lan-ip>` or `--subnet-prefix <prefix>` (or set `LAN_MCP_IP` / `LAN_MCP_SUBNET`) so mDNS binds to your physical LAN interface.
 
 > **Security Notice**: All secret fields in repository templates are left empty (`""`). Never commit `oauth-credentials.json`, `remote.toml`, or any real secrets to a public repository.

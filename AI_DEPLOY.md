@@ -148,3 +148,13 @@
 - **502 / 无法连接上游**：检查本地 `127.0.0.1:<PORT>` 是否监听，查看 `remote.error.log` 和 `cloudflared` 状态。
 - **401 Unauthorized（上游）**：确认 Worker Secret `UPSTREAM_AUTH_KEY` 与 `remote.toml` 中的 `auth_key` 完全一致。
 - **OAuth 回调被拒**：检查 `worker.js` 中的 `ALLOWED_REDIRECT_HOSTS` 是否包含 Gemini 回调域名。
+
+---
+
+## 可选扩展：局域网 MCP 桥接与 mDNS 自动发现
+
+若用户需要在同一局域网的多台设备之间直接互访（不经公网隧道），可按需启用 `lan-bridge/` 下的伴生桥接脚本（不影响现有 `127.0.0.1:8000` 服务）：
+
+1. 安装依赖：`pip install -r lan-bridge/requirements.txt`（需 `zeroconf`）。
+2. 启动桥接：运行 `lan-bridge/start-lan-mcp.cmd`（或静默启动 `lan-bridge/start-lan-mcp-hidden.vbs`）。默认监听 `8001` 端口，复用本地 `remote.toml` 的 `[server].auth_key` 做常量时间 Bearer 校验，并限制仅允许 RFC 1918 私有局域网与回环地址访问。
+3. 若主机运行了 Mihomo / Clash TUN（Fake-IP `198.18.0.0/15`）或存在多块虚拟网卡，可通过 `LAN_MCP_IP` / `--lan-ip` 或 `LAN_MCP_SUBNET` / `--subnet-prefix` 指定物理局域网网卡 IP。
