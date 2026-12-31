@@ -1,28 +1,27 @@
-"""Dual-stack LAN & IPv6 P2P MCP companion bridge with mDNS (_mcp._tcp.local.) auto-discovery.
+"""Dual-stack LAN & IPv6 P2P MCP companion bridge with native TLS and mDNS (_mcp._tcp.local.).
 
-- Runs alongside the existing 127.0.0.1:8000 windows-mcp / Cloudflare Tunnel service
-  without modifying or restarting it.
+- Does NOT modify or restart the existing 127.0.0.1:8000 windows-mcp / Cloudflare Tunnel service.
 - Binds dual-stack on [::]:8001 (IPV6_V6ONLY=0) so IPv4 and IPv6 are served simultaneously
   (falls back to 0.0.0.0 only if dual-stack bind fails).
+- Auto-enables TLS 1.2+ (ssl.PROTOCOL_TLS_SERVER) when tls/bridge.crt and tls/bridge.key exist
+  (override via --tls-cert/--tls-key, env LAN_MCP_TLS_CERT/LAN_MCP_TLS_KEY, or --no-tls).
 - Enforces:
     1) Source IP allowlist:
-       - IPv4: RFC 1918 private LAN (10/8, 172.16/12, 192.168/16) and loopback (127/8).
+       - IPv4: RFC 1918 private LAN (10/8, 172.16/12, 192.168/16), loopback (127/8),
+               and Cloudflare Mesh / CGNAT subnet (100.96.0.0/12).
                Public IPv4 is rejected with 403 (::ffff:x.x.x.x unwrapped first).
        - IPv6: ::1/128, fc00::/7, fe80::/10, and global unicast 2000::/3 (strictly guarded
-               by the constant-time shared Bearer token).
-    2) Shared Bearer token read directly from remote.toml [server].auth_key
-       using constant-time comparison (401 otherwise).
-- Announces <HOST>._mcp._tcp.local. bound strictly to the physical LAN IPv4
-  (avoiding TUN / Fake-IP virtual interfaces such as 198.18.0.0/15) with optional
-  global IPv6 TXT record hint.
-- Proxies authenticated requests (including streamable-http / SSE) to the local
-  upstream MCP server (default http://127.0.0.1:8000).
+               by TLS + constant-time shared Bearer token).
+    2) Shared Bearer token read directly from remote.toml [server].auth_key (401 otherwise).
+- Announces <HOST>._mcp._tcp.local. bound strictly to the physical LAN IPv4 (bypassing Mihomo TUN).
+- Proxies authenticated requests (including streamable-http / SSE) to http://127.0.0.1:8000.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import hmac
 import http.client
 import ipaddress
@@ -30,6 +29,7 @@ import json
 import os
 import signal
 import socket
+import ssl
 import sys
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,13 +43,12 @@ DEFAULT_LAN_PORT = 8001
 DEFAULT_UPSTREAM_HOST = "127.0.0.1"
 DEFAULT_UPSTREAM_PORT = 8000
 
-PRIVATE_LAN_NETWORKS = (
+ALLOWED_IPV4_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
-)
-ALLOWED_IPV4_NETWORKS = PRIVATE_LAN_NETWORKS + (
     ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("100.96.0.0/12"),
 )
 ALLOWED_IPV6_NETWORKS = (
     ipaddress.ip_network("::1/128"),
@@ -58,11 +57,7 @@ ALLOWED_IPV6_NETWORKS = (
     ipaddress.ip_network("2000::/3"),
 )
 GLOBAL_IPV6_NET = ipaddress.ip_network("2000::/3")
-# Exclude Fake-IP / benchmarking range often used by TUN proxies (e.g. Mihomo/Clash).
-EXCLUDED_NETWORKS = (
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("169.254.0.0/16"),
-)
+
 HOP_BY_HOP_HEADERS = frozenset({
     "connection",
     "keep-alive",
@@ -76,55 +71,29 @@ HOP_BY_HOP_HEADERS = frozenset({
 })
 
 
-def _is_usable_lan_ipv4(ip_str: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    if addr.version != 4 or addr.is_loopback:
-        return False
-    if any(addr in net for net in EXCLUDED_NETWORKS):
-        return False
-    return any(addr in net for net in PRIVATE_LAN_NETWORKS)
-
-
-def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: Optional[str] = None) -> str:
+def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: str = "192.168.1.") -> str:
     if preferred:
         return preferred
-
     candidates: list[str] = []
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
-            if _is_usable_lan_ipv4(ip) and ip not in candidates:
+            if ip.startswith(subnet_prefix):
                 candidates.append(ip)
     except OSError:
         pass
-
-    if subnet_prefix:
-        matching = [ip for ip in candidates if ip.startswith(subnet_prefix)]
-        if matching:
-            return matching[0]
-
-    for probe_target in ("10.255.255.255", "192.168.0.1", "172.16.0.1"):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect((probe_target, 1))
-            route_ip = sock.getsockname()[0]
-            if _is_usable_lan_ipv4(route_ip):
-                if not subnet_prefix or route_ip.startswith(subnet_prefix):
-                    return route_ip
-        except OSError:
-            pass
-        finally:
-            sock.close()
-
-    if candidates and not subnet_prefix:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((f"{subnet_prefix}1", 80))
+        route_ip = s.getsockname()[0]
+        s.close()
+        if route_ip.startswith(subnet_prefix):
+            return route_ip
+    except OSError:
+        pass
+    if candidates:
         return candidates[0]
-    raise RuntimeError(
-        "Could not detect a usable physical RFC 1918 LAN IPv4 address. "
-        "Pass --lan-ip <ip> or set LAN_MCP_IP."
-    )
+    raise RuntimeError(f"Could not detect LAN IP matching {subnet_prefix}*")
 
 
 def is_global_unicast_ipv6(ip_str: str) -> bool:
@@ -146,16 +115,14 @@ def detect_global_ipv6s() -> list[str]:
             seen.add(clean)
             found.append(clean)
 
-    # Prefer the OS-selected outbound global IPv6 first (UDP connect sends no packets)
     for probe in ("2400:3200::1", "2001:4860:4860::8888"):
-        sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
         try:
-            sock.connect((probe, 80))
-            _add(sock.getsockname()[0])
+            s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            s.connect((probe, 80))
+            _add(s.getsockname()[0])
+            s.close()
         except OSError:
             pass
-        finally:
-            sock.close()
 
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
@@ -174,6 +141,37 @@ def load_auth_key(config_path: Path) -> str:
     return key
 
 
+def resolve_tls_paths(
+    config_path: Path,
+    explicit_cert: Optional[str],
+    explicit_key: Optional[str],
+    no_tls: bool,
+) -> tuple[Optional[Path], Optional[Path]]:
+    if no_tls:
+        return None, None
+    cert_env = explicit_cert or os.environ.get("LAN_MCP_TLS_CERT")
+    key_env = explicit_key or os.environ.get("LAN_MCP_TLS_KEY")
+    if cert_env or key_env:
+        if not cert_env or not key_env:
+            raise RuntimeError("Both TLS cert and key must be provided when overriding TLS paths")
+        c, k = Path(cert_env), Path(key_env)
+        if not c.is_file() or not k.is_file():
+            raise RuntimeError(f"TLS cert/key not found: cert={c} key={k}")
+        return c, k
+    for base in (Path(__file__).resolve().parent, config_path.resolve().parent):
+        c = base / "tls" / "bridge.crt"
+        k = base / "tls" / "bridge.key"
+        if c.is_file() and k.is_file():
+            return c, k
+    return None, None
+
+
+def compute_cert_sha256(cert_path: Path) -> str:
+    pem = cert_path.read_text(encoding="ascii")
+    der = ssl.PEM_cert_to_DER_cert(pem)
+    return hashlib.sha256(der).hexdigest().upper()
+
+
 def is_allowed_ip(ip_str: str) -> bool:
     clean = ip_str.split("%", 1)[0].strip()
     try:
@@ -187,7 +185,21 @@ def is_allowed_ip(ip_str: str) -> bool:
     return any(addr in net for net in ALLOWED_IPV6_NETWORKS)
 
 
-class DualStackThreadingHTTPServer(ThreadingHTTPServer):
+class TLSHandshakeMixin:
+    tls_enabled: bool = False
+
+    def finish_request(self, request, client_address) -> None:
+        if self.tls_enabled and isinstance(request, ssl.SSLSocket):
+            try:
+                request.settimeout(10.0)
+                request.do_handshake()
+                request.settimeout(None)
+            except (ssl.SSLError, OSError):
+                return
+        super().finish_request(request, client_address)
+
+
+class DualStackThreadingHTTPServer(TLSHandshakeMixin, ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
     def server_bind(self) -> None:
@@ -195,25 +207,44 @@ class DualStackThreadingHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def create_server(bind: str, port: int, handler_cls) -> tuple[ThreadingHTTPServer, str, bool]:
+class IPv4ThreadingHTTPServer(TLSHandshakeMixin, ThreadingHTTPServer):
+    pass
+
+
+def create_server(
+    bind: str,
+    port: int,
+    handler_cls,
+    tls_cert: Optional[Path] = None,
+    tls_key: Optional[Path] = None,
+) -> tuple[ThreadingHTTPServer, str, bool, Optional[str]]:
     if bind == "::":
         try:
-            srv = DualStackThreadingHTTPServer(("::", port), handler_cls)
-            srv.daemon_threads = True
-            return srv, "::", True
+            srv: ThreadingHTTPServer = DualStackThreadingHTTPServer(("::", port), handler_cls)
+            actual_bind, dual_stack = "::", True
         except OSError as exc:
             sys.stderr.write(f"Dual-stack bind on [::]:{port} failed ({exc}); falling back to 0.0.0.0\n")
             sys.stderr.flush()
-            srv = ThreadingHTTPServer(("0.0.0.0", port), handler_cls)
-            srv.daemon_threads = True
-            return srv, "0.0.0.0", False
-    if ":" in bind:
+            srv = IPv4ThreadingHTTPServer(("0.0.0.0", port), handler_cls)
+            actual_bind, dual_stack = "0.0.0.0", False
+    elif ":" in bind:
         srv = DualStackThreadingHTTPServer((bind, port), handler_cls)
-        srv.daemon_threads = True
-        return srv, bind, True
-    srv = ThreadingHTTPServer((bind, port), handler_cls)
+        actual_bind, dual_stack = bind, True
+    else:
+        srv = IPv4ThreadingHTTPServer((bind, port), handler_cls)
+        actual_bind, dual_stack = bind, False
+
     srv.daemon_threads = True
-    return srv, bind, False
+    cert_fp: Optional[str] = None
+    if tls_cert and tls_key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(certfile=str(tls_cert), keyfile=str(tls_key))
+        cert_fp = compute_cert_sha256(tls_cert)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+        srv.tls_enabled = True  # type: ignore[attr-defined]
+
+    return srv, actual_bind, dual_stack, cert_fp
 
 
 def make_handler(
@@ -225,6 +256,8 @@ def make_handler(
     upstream_port: int,
     auth_key_bytes: bytes,
     dual_stack: bool,
+    tls_enabled: bool,
+    cert_sha256: Optional[str],
 ):
     class LanMcpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -276,6 +309,8 @@ def make_handler(
 
             if self.path == "/lan/health" and self.command == "GET":
                 g6 = detect_global_ipv6s()
+                tls_ver = self.connection.version() if isinstance(self.connection, ssl.SSLSocket) else None
+                tls_cipher = self.connection.cipher() if isinstance(self.connection, ssl.SSLSocket) else None
                 self._send_json(
                     200,
                     {
@@ -287,6 +322,10 @@ def make_handler(
                         "global_ipv6": g6,
                         "primary_ipv6": g6[0] if g6 else None,
                         "dual_stack": dual_stack,
+                        "tls": tls_enabled,
+                        "tls_version": tls_ver,
+                        "tls_cipher": tls_cipher[0] if tls_cipher else None,
+                        "cert_sha256": cert_sha256,
                         "upstream": f"{upstream_host}:{upstream_port}",
                         "mcp_path": "/mcp",
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -358,25 +397,27 @@ def make_handler(
 
 
 def main() -> None:
-    default_config = Path(__file__).resolve().parent.parent / "remote.toml"
-    parser = argparse.ArgumentParser(description="Dual-stack LAN/IPv6 MCP bridge with mDNS (_mcp._tcp.local.)")
+    parser = argparse.ArgumentParser(description="Dual-stack LAN/IPv6 MCP bridge with TLS and mDNS (_mcp._tcp.local.)")
     parser.add_argument("--name", default=os.environ.get("COMPUTERNAME") or socket.gethostname())
-    parser.add_argument("--config", default=str(default_config), help="Path to remote.toml")
-    parser.add_argument("--lan-ip", default=os.environ.get("LAN_MCP_IP"), help="Physical LAN IPv4 to advertise via mDNS")
-    parser.add_argument("--subnet-prefix", default=os.environ.get("LAN_MCP_SUBNET"), help="Optional subnet prefix filter")
-    parser.add_argument("--bind", default="::", help="HTTP bind address (default :: for dual-stack)")
+    parser.add_argument("--config", required=True, help="Path to remote.toml")
+    parser.add_argument("--lan-ip", default=None, help="Physical LAN IPv4 to advertise via mDNS")
+    parser.add_argument("--bind", default="::", help="HTTP/HTTPS bind address (default :: for dual-stack)")
     parser.add_argument("--port", type=int, default=DEFAULT_LAN_PORT)
     parser.add_argument("--upstream-host", default=DEFAULT_UPSTREAM_HOST)
     parser.add_argument("--upstream-port", type=int, default=DEFAULT_UPSTREAM_PORT)
+    parser.add_argument("--tls-cert", default=None, help="Path to PEM TLS certificate")
+    parser.add_argument("--tls-key", default=None, help="Path to PEM TLS private key")
+    parser.add_argument("--no-tls", action="store_true", help="Disable TLS even if cert/key exist")
     args = parser.parse_args()
 
     host_name = args.name
     config_path = Path(args.config)
     auth_key = load_auth_key(config_path)
-    lan_ip = detect_lan_ip(args.lan_ip, args.subnet_prefix)
+    lan_ip = detect_lan_ip(args.lan_ip)
     g6 = detect_global_ipv6s()
+    tls_cert, tls_key = resolve_tls_paths(config_path, args.tls_cert, args.tls_key, args.no_tls)
 
-    handler_cls = make_handler(
+    placeholder_handler = make_handler(
         host_name=host_name,
         lan_ip=lan_ip,
         lan_port=args.port,
@@ -384,18 +425,27 @@ def main() -> None:
         upstream_port=args.upstream_port,
         auth_key_bytes=auth_key.encode("utf-8"),
         dual_stack=args.bind == "::" or ":" in args.bind,
+        tls_enabled=bool(tls_cert and tls_key),
+        cert_sha256=None,
     )
-    server, actual_bind, dual_stack = create_server(args.bind, args.port, handler_cls)
-    if not dual_stack and (args.bind == "::" or ":" in args.bind):
-        server.RequestHandlerClass = make_handler(
-            host_name=host_name,
-            lan_ip=lan_ip,
-            lan_port=args.port,
-            upstream_host=args.upstream_host,
-            upstream_port=args.upstream_port,
-            auth_key_bytes=auth_key.encode("utf-8"),
-            dual_stack=False,
-        )
+    server, actual_bind, dual_stack, cert_fp = create_server(
+        args.bind,
+        args.port,
+        placeholder_handler,
+        tls_cert=tls_cert,
+        tls_key=tls_key,
+    )
+    server.RequestHandlerClass = make_handler(
+        host_name=host_name,
+        lan_ip=lan_ip,
+        lan_port=args.port,
+        upstream_host=args.upstream_host,
+        upstream_port=args.upstream_port,
+        auth_key_bytes=auth_key.encode("utf-8"),
+        dual_stack=dual_stack,
+        tls_enabled=bool(cert_fp),
+        cert_sha256=cert_fp,
+    )
 
     props = {
         b"host": host_name.encode("utf-8"),
@@ -407,6 +457,9 @@ def main() -> None:
     }
     if g6:
         props[b"ipv6"] = g6[0].encode("utf-8")
+    if cert_fp:
+        props[b"tls"] = b"1"
+        props[b"cert_sha256"] = cert_fp.encode("ascii")
 
     zc = Zeroconf(interfaces=[lan_ip], ip_version=IPVersion.V4Only)
     info = ServiceInfo(
@@ -423,6 +476,7 @@ def main() -> None:
     sys.stdout.write(
         f"[{ts}] LAN MCP bridge started: name={host_name} ip={lan_ip} "
         f"global_ipv6={g6[0] if g6 else 'none'} bind={actual_bind}:{args.port} dual_stack={dual_stack} "
+        f"tls={'on' if cert_fp else 'off'} cert_sha256={cert_fp or 'none'} "
         f"upstream={args.upstream_host}:{args.upstream_port} mdns={info.name} auth_len={len(auth_key)}\n"
     )
     sys.stdout.flush()

@@ -18,11 +18,11 @@
 ## 安全红线（执行前必读）
 
 1. **严禁覆盖或删除用户无关的 Cloudflare 资源**（其他 Worker、DNS 记录、Tunnel、Route）。
-2. **严禁将密钥提交到 Git 或公开展示**（`oauth-credentials.json`、`remote.toml`、`peers.json` 等真实配置均不应入库）。
+2. **严禁将密钥或私钥提交到 Git 或公开展示**（`oauth-credentials.json`、`remote.toml`、`peers.json`、`tls/bridge.key`、`tls/bridge.crt`、`tls/pinned_sha256.txt` 等真实文件均不应入库）。
 3. **涉及修改 DNS / Tunnel / Worker / 本地系统服务前**，先向用户确认所选域名与子域名。
 4. **密钥必须由本地 CSPRNG 脚本随机生成**，不要使用固定示例值或弱密码；仓库模板中所有密钥字段必须保持为空字符串 `""`。
 5. **已有密钥绝不覆盖**：若本地 `oauth-credentials.json`、`remote.toml` 或 Cloudflare Worker 中已存在非空密钥，默认必须原样保留，仅补全缺失/空字段；仅在用户明确要求轮换时才可使用 `--force` / `-Force` 覆盖。
-6. **严禁在聊天回复或日志中打印任何明文密钥或 Token**。
+6. **严禁在聊天回复或日志中打印任何明文密钥、私钥或 Token**（公开的证书 SHA-256 指纹可展示用于核对）。
 7. **未经用户明确许可，严禁修改 Windows 防火墙规则**。
 
 ---
@@ -39,6 +39,7 @@
 | **Node.js LTS** | 可选（用 Cloudflare MCP 部署可跳过；使用 `wrangler` CLI 时需要） | `Get-Command node -ErrorAction SilentlyContinue` | `winget install --id OpenJS.NodeJS.LTS -e` |
 | **Git** | 可选（克隆仓库时需要） | `Get-Command git -ErrorAction SilentlyContinue` | `winget install --id Git.Git -e` |
 | **`zeroconf>=0.132.0`** | 仅多机互联（场景 B）必需 | `& "$env:APPDATA\uv\tools\windows-mcp\Scripts\python.exe" -c "import zeroconf"` | `uv pip install -r lan-bridge/requirements.txt`（或在 `windows-mcp` 环境内运行 `python -m pip install -r lan-bridge/requirements.txt`） |
+| **`cryptography`** | 可选（仅在场景 B 首次生成共享自签名 TLS 证书时需要） | `& "$env:APPDATA\uv\tools\windows-mcp\Scripts\python.exe" -c "import cryptography"` | `uv pip install cryptography`（或使用已安装的 `openssl` CLI） |
 
 **安装后立即刷新当前终端 `PATH`（无需重启系统）：**
 
@@ -173,12 +174,80 @@ uv --version; cloudflared --version; python --version
   2. 若均为全新部署，仅用 CSPRNG 生成**一次**随机 `auth_key`，写入所有机器的 `remote.toml` 和对应 Worker Secret。
   3. **严禁**在聊天回复、命令行回显或日志中打印明文 `auth_key`。
 
-### B.4 启动双栈伴生桥接（`[::]:8001`）
+### B.4（推荐）启用共享自签名 TLS + SHA-256 指纹固定
 
-在每台机器上启动 `lan-bridge`（默认双栈监听 `[::]:8001`，`IPV6_V6ONLY=0`，自动兼容 IPv4 与 IPv6；若系统不支持双栈则自动回退 `0.0.0.0`）：
+`lan-bridge` 支持**单一共享自签名 ECDSA P-256 证书模型**：只需在第一台机器生成一次 `bridge.crt`、`bridge.key` 和 `pinned_sha256.txt`，再把这 3 个文件复制到其余每台机器的 `tls\` 目录即可（`lan-bridge/tls\` 或 `remote.toml` 同级 `tls\`），**新增第 3/4 台设备无需重新签发 CA**，也不依赖公网 IP SAN（适合家庭宽带动态 IPv6 前缀）。
+
+在第一台机器生成共享证书与指纹（需要 `cryptography`）：
 
 ```powershell
-# 前台调试启动
+$tlsDir = ".\tls"   # 放到 lan_mcp_bridge.py 同级 tls\ 目录（或 remote.toml 同级 tls\ 目录）
+New-Item -ItemType Directory -Path $tlsDir -Force | Out-Null
+
+@'
+import datetime, hashlib, ipaddress
+from pathlib import Path
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+tls_dir = Path("tls")
+tls_dir.mkdir(parents=True, exist_ok=True)
+key = ec.generate_private_key(ec.SECP256R1())
+now = datetime.datetime.now(datetime.timezone.utc)
+subject = issuer = x509.Name([
+    x509.NameAttribute(NameOID.COMMON_NAME, "Gemini-MCP-Bridge"),
+    x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Gemini-MCP Local"),
+])
+san = x509.SubjectAlternativeName([
+    x509.DNSName("localhost"),
+    x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+    x509.IPAddress(ipaddress.IPv6Address("::1")),
+])
+cert = (
+    x509.CertificateBuilder()
+    .subject_name(subject)
+    .issuer_name(issuer)
+    .public_key(key.public_key())
+    .serial_number(x509.random_serial_number())
+    .not_valid_before(now - datetime.timedelta(days=1))
+    .not_valid_after(now + datetime.timedelta(days=3650))
+    .add_extension(san, critical=False)
+    .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+    .add_extension(
+        x509.KeyUsage(
+            digital_signature=True, content_commitment=False, key_encipherment=False,
+            data_encipherment=False, key_agreement=True, key_cert_sign=False,
+            crl_sign=False, encipher_only=False, decipher_only=False,
+        ),
+        critical=True,
+    )
+    .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+    .sign(key, hashes.SHA256())
+)
+(tls_dir / "bridge.key").write_bytes(
+    key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+)
+(tls_dir / "bridge.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+fp = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest().upper()
+(tls_dir / "pinned_sha256.txt").write_text(fp + "\n", encoding="ascii")
+print("CERT_SHA256=" + fp)
+'@ | & "$env:APPDATA\uv\tools\windows-mcp\Scripts\python.exe" -
+
+# 严格收紧私钥访问权限（仅 SYSTEM / Administrators / 当前用户）
+$user = "$env:USERDOMAIN\$env:USERNAME"
+icacls "$tlsDir\bridge.key" /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" "${user}:(F)"
+```
+
+> 将生成的 `bridge.crt`、`bridge.key` 与 `pinned_sha256.txt` 通过安全通道复制到其他每台机器的 `tls\` 目录，并在每台机器上同样收紧 `bridge.key` ACL。**切勿将 `bridge.key` 打印到聊天中或提交到 Git。**
+
+### B.5 启动双栈伴生桥接（`[::]:8001`）
+
+在每台机器上启动 `lan-bridge`（默认双栈监听 `[::]:8001`，`IPV6_V6ONLY=0`，检测到 `tls\bridge.crt` + `tls\bridge.key` 时自动启用 **TLS 1.2+**；若系统不支持双栈则自动回退 `0.0.0.0`）：
+
+```powershell
+# 前台调试启动（可通过 --tls-cert / --tls-key 覆盖路径，或 --no-tls 关闭 TLS）
 python lan-bridge\lan_mcp_bridge.py
 
 # 或双击 / 计划任务静默自启
@@ -187,16 +256,16 @@ wscript lan-bridge\start-lan-mcp-hidden.vbs
 ```
 
 访问控制：
-- **IPv4**：仅允许 RFC 1918 私有局域网与回环地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`，自动解包 `::ffff:x.x.x.x`，公网 IPv4 返回 `403`）。
-- **IPv6**：允许 `::1/128`、`fc00::/7`、`fe80::/10` 及全球单播 `2000::/3`（严格受共享 Bearer Token 常量时间校验保护，无 Token / 错误 Token 返回 `401`）。
+- **IPv4**：允许 RFC 1918 私有局域网、回环及可选 Cloudflare Mesh / CGNAT 网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`、`100.96.0.0/12`，自动解包 `::ffff:x.x.x.x`，公网 IPv4 返回 `403`）。
+- **IPv6**：允许 `::1/128`、`fc00::/7`、`fe80::/10` 及全球单播 `2000::/3`（严格受 TLS + 共享 Bearer Token 常量时间校验保护，无 Token / 错误 Token 返回 `401`）。
 
-### B.5 三级连接优先级与客户端用法
+### B.6 三级连接优先级与客户端用法
 
-`lan-bridge/lan_mcp_client.py` 自动按以下优先级选择通道：
+`lan-bridge/lan_mcp_client.py` 自动按以下优先级选择通道（检测到 `tls\pinned_sha256.txt` 或 `tls\bridge.crt` 时默认走 `https://` 并强制校验 DER 证书 SHA-256 指纹）：
 
-1. **Direct IPv6 P2P**：当**本机与对端**同时拥有全球单播 IPv6（`2000::/3`）时，优先直连 `http://[<peer-ipv6>]:8001/mcp`（mDNS TXT 记录 `ipv6` 自动携带，或通过 `--peer-ipv6` / `peers.json` 提供）。
-2. **LAN IPv4 / mDNS**：通过 `_mcp._tcp.local.` 在物理局域网内发现对端并连接 `http://<lan-ipv4>:8001/mcp`。
-3. **可选 Cloudflare HTTPS 兜底**：通过 `--cf-url`、环境变量 `CF_MCP_URL` 或可选本地 `peers.json` 指定对端公网 HTTPS URL（无需要时可不配置）。
+1. **Direct IPv6 P2P**：当**本机与对端**同时拥有全球单播 IPv6（`2000::/3`）时，优先直连 `https://[<peer-ipv6>]:8001/mcp`（mDNS TXT 记录 `ipv6` 自动携带，或通过 `--peer-ipv6` / `peers.json` 提供）。
+2. **LAN IPv4 / mDNS**：通过 `_mcp._tcp.local.` 在物理局域网内发现对端并连接 `https://<lan-ipv4>:8001/mcp`。
+3. **可选 Cloudflare HTTPS 兜底**：通过 `--cf-url`、环境变量 `CF_MCP_URL` 或可选本地 `peers.json` 指定对端公网 HTTPS URL（始终走系统 CA + 主机名校验，不走自签名指纹固定）。
 
 常用命令：
 
@@ -204,31 +273,37 @@ wscript lan-bridge\start-lan-mcp-hidden.vbs
 # 发现对端（同时显示本地 LAN IPv4 与全球单播 IPv6）
 python lan-bridge\lan_mcp_client.py discover
 
-# 查看三级候选顺序（不发请求）
+# 查看三级候选顺序与当前固定的证书指纹（不发请求）
 python lan-bridge\lan_mcp_client.py resolve --peer LAPTOP-01
 
-# 校验鉴权（应返回 no_token=401, wrong_token=401, valid_token=200）
+# 校验鉴权（应返回 no_token=401, wrong_token=401, valid_token=200，并输出 TLS 版本与密码套件）
 python lan-bridge\lan_mcp_client.py probe-auth --peer LAPTOP-01
 
-# 读取健康状态与 IPv6/双栈信息
+# 读取健康状态与 IPv6/双栈/TLS 信息
 python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01
+
+# 反向测试：传入错误指纹必须被客户端立即拒绝（不得发出 HTTP/Authorization 头）
+python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01 --tls-pin 0000000000000000000000000000000000000000000000000000000000000000
 ```
 
-### B.6 AI 必读注意事项（Gotchas）
+### B.7 AI 必读注意事项（Gotchas）
 
-- **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；若主机有多块虚拟网卡（Hyper-V / VMware / TUN），可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡，必要时建议在代理规则中放行 `+.local`。
-- **Windows 防火墙**：**未经用户明确同意，严禁修改 Windows 防火墙规则**。注意在 `Public`（公用）Wi-Fi 网络配置下 ICMP ping 可能被拦截，但这不影响 TCP `8001` 与 mDNS 正常工作，请优先用 TCP / HTTP 探测判断连通性。
-- **大文件传输原则**：对于数百 MB 至数 GB 级文件，**严禁**将 Base64 塞进 MCP JSON-RPC / SSE 响应中。应通过 MCP 协同触发**临时流式 HTTP / IPv6 磁盘到磁盘直传**（发送端临时监听、白名单限定对端 IP，接收端用 `curl -6 --no-buffer` 落盘），完成后校验字节大小与 SHA-256 并立即清理临时发送端与测试文件。
+- **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；若使用 Cloudflare Mesh / `100.96.0.0/12` 等网段，需在 TUN 配置中将其加入 `route-exclude-address`。主机有多块虚拟网卡时，可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡。
+- **Windows 防火墙**：**未经用户明确同意，严禁修改 Windows 防火墙规则**。注意在 `Public`（公用）Wi-Fi 网络配置下 ICMP ping 可能被拦截，但这不影响 TCP `8001` 与 mDNS 正常工作，请优先用 TCP / HTTPS 探测判断连通性。
+- **大文件传输原则**：对于数百 MB 至数 GB 级文件，**严禁**将 Base64 塞进 MCP JSON-RPC / SSE 响应中。应通过 MCP 协同触发**临时流式 HTTP/HTTPS 磁盘到磁盘直传**（发送端临时监听、白名单限定对端 IP，可选复用同一 TLS 证书），完成后校验字节大小与 SHA-256 并立即清理临时发送端与测试文件。
 
-### B.7 双向验证清单（多机部署完成必检）
+### B.8 双向验证清单（多机部署完成必检）
 
 1. **监听检查**：每台机器上 `8001` 处于监听状态（优先 `[::]:8001`），且原有 `127.0.0.1:8000` 与 `cloudflared` 未被重启或破坏。
-2. **双向鉴权检查**：从 A→B 及 B→A 分别执行 `lan_mcp_client.py probe-auth --peer <对端>`，确认：
+2. **TLS 安全检查**（启用 TLS 时）：
+   - 明文 HTTP 访问 `http://127.0.0.1:8001/lan/health` 必须失败断开。
+   - 传入错误 `--tls-pin` 时必须报 `SSLCertVerificationError` 拒绝连接。
+3. **双向鉴权检查**：从 A→B 及 B→A 分别执行 `lan_mcp_client.py probe-auth --peer <对端>`，确认：
    - 无 Token → `401`
    - 错误 Token → `401`
-   - 合法共享 Token → `200`（且 `valid_body_host` 与对端主机名一致）
-3. **双向 `/lan/health` 与 `/mcp` `initialize`**：确认返回值中 `dual_stack` 符合预期，且记录最终命中的 `tier`（`ipv6` / `lan_ipv4` / `cloudflare`）。
-4. **隐私复核**：确认未在对话中输出任何明文 `auth_key` / Token，未将 `remote.toml` / `oauth-credentials.json` / `peers.json` 提交至 Git。
+   - 合法共享 Token → `200`（且 `valid_body_host` 与对端主机名一致，记录 `tls.version` / `tls.cipher`）
+4. **双向 `/lan/health` 与 `/mcp` `initialize`**：确认 `dual_stack`、`tls` 符合预期，且记录最终命中的 `tier`（`ipv6` / `lan_ipv4` / `cloudflare`）。
+5. **隐私复核**：确认未在对话中输出任何明文 `auth_key` / Token / 私钥，未将 `remote.toml` / `oauth-credentials.json` / `peers.json` / `tls/` 提交至 Git。
 
 ---
 
@@ -236,5 +311,6 @@ python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01
 
 - **502 / 无法连接上游**：检查本地 `127.0.0.1:<PORT>` 是否监听，查看 `remote.error.log` 和 `cloudflared` 状态。
 - **401 Unauthorized（上游或桥接）**：确认 Worker Secret `UPSTREAM_AUTH_KEY` 与本机（及互联场景下所有机器）`remote.toml` 中的 `[server].auth_key` 完全一致。
+- **`Certificate SHA-256 fingerprint mismatch`**：确认所有互联机器使用完全相同的 `tls\bridge.crt`、`tls\bridge.key` 和 `tls\pinned_sha256.txt`。
 - **mDNS 发现不到对端**：确认未绑到虚拟网卡（用 `--lan-ip` / `LAN_MCP_IP` 指定物理网卡 IPv4），或改用 `--peer-ipv6` / `--peer-ip` 直接探测。
 - **OAuth 回调被拒**：检查 `worker.js` 中的 `ALLOWED_REDIRECT_HOSTS` 是否包含 Gemini 回调域名。

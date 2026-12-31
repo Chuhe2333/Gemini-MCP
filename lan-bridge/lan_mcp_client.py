@@ -1,12 +1,19 @@
-"""3-tier MCP client: IPv6 P2P -> LAN IPv4 / mDNS -> optional Cloudflare HTTPS fallback.
+"""3-tier MCP client: IPv6 P2P (HTTPS+Pin) -> LAN IPv4 / mDNS (HTTPS+Pin) -> Cloudflare HTTPS fallback.
 
 Priority order:
-  1. Direct IPv6 P2P: http://[<peer-global-ipv6>]:8001/mcp
+  1. Direct IPv6 P2P: https://[<peer-global-ipv6>]:8001/mcp
      Used when BOTH local host and target peer have a global unicast IPv6 (2000::/3).
-  2. LAN IPv4 / mDNS: _mcp._tcp.local. -> http://<lan-ipv4>:8001/mcp
+  2. LAN IPv4 / mDNS: _mcp._tcp.local. -> https://<lan-ipv4>:8001/mcp
      Used over RFC 1918 private LAN when IPv6 P2P is unavailable or unreachable.
-  3. Optional Cloudflare fallback: peer's HTTPS MCP URL from --cf-url / env CF_MCP_URL
-     / optional local peers.json.
+  3. Cloudflare fallback: peer's HTTPS MCP URL from --cf-url / env CF_MCP_URL / local peer map.
+
+TLS pinning:
+  - For ipv6 and lan_ipv4 tiers, defaults to HTTPS with TLS 1.2+ and strict constant-time
+    SHA-256 fingerprint verification of the peer's DER certificate immediately after handshake
+    (before sending any HTTP request or Authorization header).
+  - check_hostname is disabled ONLY for pinned self-signed bridge connections where explicit
+    SHA-256 fingerprint verification is enforced.
+  - Cloudflare fallback always uses standard system CA + hostname verification.
 
 Never prints or logs secret tokens.
 """
@@ -14,6 +21,8 @@ Never prints or logs secret tokens.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -36,27 +45,88 @@ except ImportError:
 SERVICE_TYPE = "_mcp._tcp.local."
 DEFAULT_PORT = 8001
 GLOBAL_IPV6_NET = ipaddress.ip_network("2000::/3")
-PRIVATE_LAN_NETWORKS = (
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-)
-EXCLUDED_NETWORKS = (
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("169.254.0.0/16"),
-)
 
 
-def _is_usable_lan_ipv4(ip_str: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    if addr.version != 4 or addr.is_loopback:
-        return False
-    if any(addr in net for net in EXCLUDED_NETWORKS):
-        return False
-    return any(addr in net for net in PRIVATE_LAN_NETWORKS)
+def normalize_fingerprint(raw: str) -> str:
+    clean = raw.strip().replace(":", "").replace(" ", "").upper()
+    if len(clean) != 64 or any(ch not in "0123456789ABCDEF" for ch in clean):
+        raise ValueError(f"Invalid SHA-256 certificate fingerprint (expected 64 hex chars): {raw!r}")
+    return clean
+
+
+def load_pinned_fingerprint(
+    config_path: Path,
+    *,
+    explicit_pin: Optional[str] = None,
+    pin_file: Optional[Path] = None,
+    cert_file: Optional[Path] = None,
+    no_tls: bool = False,
+) -> Optional[str]:
+    if no_tls:
+        return None
+    if explicit_pin:
+        return normalize_fingerprint(explicit_pin)
+    env_pin = os.environ.get("LAN_MCP_TLS_PIN")
+    if env_pin:
+        return normalize_fingerprint(env_pin)
+    if pin_file:
+        return normalize_fingerprint(pin_file.read_text(encoding="ascii"))
+    if cert_file:
+        der = ssl.PEM_cert_to_DER_cert(cert_file.read_text(encoding="ascii"))
+        return hashlib.sha256(der).hexdigest().upper()
+    for base in (Path(__file__).resolve().parent, config_path.resolve().parent):
+        pf = base / "tls" / "pinned_sha256.txt"
+        if pf.is_file():
+            return normalize_fingerprint(pf.read_text(encoding="ascii"))
+        cf = base / "tls" / "bridge.crt"
+        if cf.is_file():
+            der = ssl.PEM_cert_to_DER_cert(cf.read_text(encoding="ascii"))
+            return hashlib.sha256(der).hexdigest().upper()
+    return None
+
+
+def build_pinned_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    # Disabled ONLY because PinnedHTTPSConnection enforces constant-time DER SHA-256
+    # certificate pinning immediately after the TLS handshake, before any HTTP traffic.
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+class PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        expected_sha256: str,
+        timeout: float = 10.0,
+    ) -> None:
+        super().__init__(host, port, timeout=timeout, context=build_pinned_ssl_context())
+        self.expected_sha256 = normalize_fingerprint(expected_sha256)
+        self.tls_info: dict[str, Optional[str]] = {}
+
+    def connect(self) -> None:
+        super().connect()
+        assert isinstance(self.sock, ssl.SSLSocket)
+        der = self.sock.getpeercert(binary_form=True)
+        if not der:
+            self.close()
+            raise ssl.SSLCertVerificationError("Peer did not present a TLS certificate")
+        actual_fp = hashlib.sha256(der).hexdigest().upper()
+        if not hmac.compare_digest(actual_fp.encode("ascii"), self.expected_sha256.encode("ascii")):
+            self.close()
+            raise ssl.SSLCertVerificationError(
+                f"Certificate SHA-256 fingerprint mismatch: got {actual_fp}, expected {self.expected_sha256}"
+            )
+        cipher = self.sock.cipher()
+        self.tls_info = {
+            "version": self.sock.version(),
+            "cipher": cipher[0] if cipher else None,
+            "cert_sha256": actual_fp,
+        }
 
 
 def is_global_unicast_ipv6(ip_str: Optional[str]) -> bool:
@@ -70,43 +140,26 @@ def is_global_unicast_ipv6(ip_str: Optional[str]) -> bool:
     return addr.version == 6 and addr in GLOBAL_IPV6_NET and not addr.is_private
 
 
-def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: Optional[str] = None) -> str:
+def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: str = "192.168.1.") -> str:
     if preferred:
         return preferred
-
-    candidates: list[str] = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((f"{subnet_prefix}1", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip.startswith(subnet_prefix):
+            return ip
+    except OSError:
+        pass
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
-            if _is_usable_lan_ipv4(ip) and ip not in candidates:
-                candidates.append(ip)
+            if ip.startswith(subnet_prefix):
+                return ip
     except OSError:
         pass
-
-    if subnet_prefix:
-        matching = [ip for ip in candidates if ip.startswith(subnet_prefix)]
-        if matching:
-            return matching[0]
-
-    for probe_target in ("10.255.255.255", "192.168.0.1", "172.16.0.1"):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect((probe_target, 1))
-            route_ip = sock.getsockname()[0]
-            if _is_usable_lan_ipv4(route_ip):
-                if not subnet_prefix or route_ip.startswith(subnet_prefix):
-                    return route_ip
-        except OSError:
-            pass
-        finally:
-            sock.close()
-
-    if candidates and not subnet_prefix:
-        return candidates[0]
-    raise RuntimeError(
-        "No usable physical RFC 1918 LAN IPv4 address found. "
-        "Pass --lan-ip <ip> or set LAN_MCP_IP."
-    )
+    raise RuntimeError(f"No LAN IP found matching {subnet_prefix}*")
 
 
 def detect_global_ipv6s() -> list[str]:
@@ -120,14 +173,13 @@ def detect_global_ipv6s() -> list[str]:
             found.append(clean)
 
     for probe in ("2400:3200::1", "2001:4860:4860::8888"):
-        sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
         try:
-            sock.connect((probe, 80))
-            _add(sock.getsockname()[0])
+            s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            s.connect((probe, 80))
+            _add(s.getsockname()[0])
+            s.close()
         except OSError:
             pass
-        finally:
-            sock.close()
 
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
@@ -192,6 +244,7 @@ class _McpListener:
         ipv6 = props.get("ipv6") or None
         if ipv6 and not is_global_unicast_ipv6(ipv6):
             ipv6 = None
+        scheme = "https" if props.get("tls") == "1" else "http"
         entry = {
             "service": name,
             "host": host,
@@ -199,9 +252,11 @@ class _McpListener:
             "ipv6": ipv6,
             "port": info.port,
             "server": info.server,
-            "mcp_url": f"http://{ip}:{info.port}{mcp_path}",
-            "ipv6_mcp_url": f"http://[{ipv6}]:{info.port}{mcp_path}" if ipv6 else None,
-            "health_url": f"http://{ip}:{info.port}{health_path}",
+            "tls": props.get("tls") == "1",
+            "cert_sha256": props.get("cert_sha256"),
+            "mcp_url": f"{scheme}://{ip}:{info.port}{mcp_path}",
+            "ipv6_mcp_url": f"{scheme}://[{ipv6}]:{info.port}{mcp_path}" if ipv6 else None,
+            "health_url": f"{scheme}://{ip}:{info.port}{health_path}",
             "properties": props,
         }
         with self.lock:
@@ -234,24 +289,28 @@ def build_candidate_tiers(
     peer_lan_ip: Optional[str] = None,
     port: int = DEFAULT_PORT,
     cf_url: Optional[str] = None,
+    pinned_sha256: Optional[str] = None,
 ) -> list[dict]:
     """Return ordered connection candidates: ipv6 -> lan_ipv4 -> cloudflare."""
     candidates: list[dict] = []
+    direct_scheme = "https" if pinned_sha256 else "http"
 
     has_local_g6 = any(is_global_unicast_ipv6(x) for x in local_ipv6s)
     clean_peer_g6 = peer_ipv6.strip().strip("[]") if peer_ipv6 else None
     if has_local_g6 and clean_peer_g6 and is_global_unicast_ipv6(clean_peer_g6):
         candidates.append({
             "tier": "ipv6",
-            "base_url": f"http://[{clean_peer_g6}]:{port}",
-            "mcp_url": f"http://[{clean_peer_g6}]:{port}/mcp",
+            "base_url": f"{direct_scheme}://[{clean_peer_g6}]:{port}",
+            "mcp_url": f"{direct_scheme}://[{clean_peer_g6}]:{port}/mcp",
+            "pinned_sha256": pinned_sha256,
         })
 
     if peer_lan_ip:
         candidates.append({
             "tier": "lan_ipv4",
-            "base_url": f"http://{peer_lan_ip}:{port}",
-            "mcp_url": f"http://{peer_lan_ip}:{port}/mcp",
+            "base_url": f"{direct_scheme}://{peer_lan_ip}:{port}",
+            "mcp_url": f"{direct_scheme}://{peer_lan_ip}:{port}/mcp",
+            "pinned_sha256": pinned_sha256,
         })
 
     if cf_url:
@@ -264,6 +323,7 @@ def build_candidate_tiers(
             "tier": "cloudflare",
             "base_url": base_url,
             "mcp_url": mcp_url,
+            "pinned_sha256": None,
         })
 
     return candidates
@@ -276,15 +336,22 @@ def http_request_url(
     token: Optional[str] = None,
     body: Optional[dict] = None,
     timeout: float = 10.0,
-) -> tuple[int, str]:
+    pinned_sha256: Optional[str] = None,
+) -> tuple[int, str, dict]:
     parsed = urlparse(base_url)
     host = parsed.hostname
     if not host:
         raise ValueError(f"Invalid URL: {base_url}")
     if parsed.scheme == "https":
         port = parsed.port or 443
-        ctx = ssl.create_default_context()
-        conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+        if pinned_sha256:
+            conn: http.client.HTTPConnection = PinnedHTTPSConnection(
+                host, port, expected_sha256=pinned_sha256, timeout=timeout
+            )
+        else:
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
     else:
         port = parsed.port or 80
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
@@ -300,7 +367,8 @@ def http_request_url(
         conn.request(method, path, body=payload, headers=headers)
         resp = conn.getresponse()
         raw = resp.read().decode("utf-8", errors="replace")
-        return resp.status, raw
+        tls_info = getattr(conn, "tls_info", {})
+        return resp.status, raw, tls_info
     finally:
         conn.close()
 
@@ -312,14 +380,26 @@ def execute_with_fallback(
     token: Optional[str] = None,
     body: Optional[dict] = None,
     timeout: float = 8.0,
-) -> tuple[dict, int, str, list[dict]]:
+) -> tuple[dict, int, str, dict, list[dict]]:
     errors: list[dict] = []
     for cand in candidates:
         try:
-            code, raw = http_request_url(cand["base_url"], method, path, token=token, body=body, timeout=timeout)
-            return cand, code, raw, errors
+            code, raw, tls_info = http_request_url(
+                cand["base_url"],
+                method,
+                path,
+                token=token,
+                body=body,
+                timeout=timeout,
+                pinned_sha256=cand.get("pinned_sha256"),
+            )
+            return cand, code, raw, tls_info, errors
         except Exception as exc:
-            errors.append({"tier": cand["tier"], "url": cand["base_url"], "error": type(exc).__name__})
+            errors.append({
+                "tier": cand["tier"],
+                "url": cand["base_url"],
+                "error": f"{type(exc).__name__}: {exc}",
+            })
     raise RuntimeError(f"All connection tiers failed: {json.dumps(errors)}")
 
 
@@ -333,34 +413,44 @@ def _lookup_peer_info(peer_name: Optional[str], peer_map: dict) -> dict:
 
 
 def main() -> None:
-    default_config = Path(__file__).resolve().parent.parent / "remote.toml"
-    parser = argparse.ArgumentParser(description="3-tier MCP client (IPv6 P2P -> LAN IPv4/mDNS -> optional Cloudflare)")
+    parser = argparse.ArgumentParser(description="3-tier MCP client (IPv6 P2P -> LAN IPv4/mDNS -> Cloudflare)")
     parser.add_argument("action", choices=["discover", "resolve", "health", "init", "probe-auth"])
-    parser.add_argument("--config", default=str(default_config), help="Path to local remote.toml")
-    parser.add_argument("--lan-ip", default=os.environ.get("LAN_MCP_IP"), help="Physical LAN IPv4 for mDNS binding")
-    parser.add_argument("--subnet-prefix", default=os.environ.get("LAN_MCP_SUBNET"), help="Optional subnet prefix filter")
-    parser.add_argument("--peer", default=None, help="Target peer host name (e.g. LAPTOP-01)")
+    parser.add_argument("--config", required=True, help="Path to local remote.toml")
+    parser.add_argument("--lan-ip", default=None, help="Physical LAN IPv4 for mDNS binding")
+    parser.add_argument("--peer", default=None, help="Target peer host name (e.g. DESKTOP-01 or LAPTOP-01)")
     parser.add_argument("--peer-ipv6", default=None, help="Explicit peer global unicast IPv6")
     parser.add_argument("--peer-ip", default=None, help="Explicit peer LAN IPv4")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--cf-url", default=os.environ.get("CF_MCP_URL"), help="Optional Cloudflare HTTPS MCP fallback URL")
-    parser.add_argument("--peers-file", default=None, help="Optional local JSON peer map file")
+    parser.add_argument("--cf-url", default=os.environ.get("CF_MCP_URL"), help="Cloudflare HTTPS MCP fallback URL")
+    parser.add_argument("--peers-file", default=None, help="Optional JSON peer map file")
+    parser.add_argument("--tls-pin", default=None, help="Expected peer certificate SHA-256 hex fingerprint")
+    parser.add_argument("--tls-pin-file", default=None, help="Path to pinned_sha256.txt")
+    parser.add_argument("--tls-cert", default=None, help="Path to peer PEM cert for SHA-256 pinning")
+    parser.add_argument("--no-tls", action="store_true", help="Disable HTTPS for direct bridge tiers")
     parser.add_argument("--timeout", type=float, default=3.5)
     args = parser.parse_args()
 
     config_path = Path(args.config)
     local_ipv6s = detect_global_ipv6s()
     try:
-        lan_ip = detect_lan_ip(args.lan_ip, args.subnet_prefix)
+        lan_ip = detect_lan_ip(args.lan_ip)
     except RuntimeError:
         lan_ip = ""
+
+    pinned_sha256 = load_pinned_fingerprint(
+        config_path,
+        explicit_pin=args.tls_pin,
+        pin_file=Path(args.tls_pin_file) if args.tls_pin_file else None,
+        cert_file=Path(args.tls_cert) if args.tls_cert else None,
+        no_tls=args.no_tls,
+    )
 
     peers_file = Path(args.peers_file) if args.peers_file else config_path.parent / "peers.json"
     peer_map = load_peer_map(peers_file)
     mapped = _lookup_peer_info(args.peer, peer_map)
 
     discovered: list[dict] = []
-    if lan_ip:
+    if lan_ip and args.action in ("discover", "resolve", "health", "init", "probe-auth"):
         try:
             discovered = discover_peers(lan_ip, timeout=args.timeout, target_peer=args.peer)
         except Exception:
@@ -390,6 +480,7 @@ def main() -> None:
         peer_lan_ip=peer_lan_ip,
         port=int(port),
         cf_url=cf_url,
+        pinned_sha256=pinned_sha256,
     )
 
     if args.action == "resolve":
@@ -397,6 +488,7 @@ def main() -> None:
             "local_ip": lan_ip,
             "local_global_ipv6": local_ipv6s,
             "peer": args.peer or (matched["host"] if matched else None),
+            "pinned_sha256": pinned_sha256,
             "candidates": candidates,
         }, indent=2))
         return
@@ -413,12 +505,21 @@ def main() -> None:
     token = load_auth_key(config_path)
 
     if args.action == "health":
-        cand, code, raw, errs = execute_with_fallback(candidates, "GET", "/lan/health", token=token, timeout=args.timeout)
+        cand, code, raw, tls_info, errs = execute_with_fallback(
+            candidates, "GET", "/lan/health", token=token, timeout=args.timeout
+        )
         try:
             body = json.loads(raw)
         except Exception:
             body = raw[:300]
-        print(json.dumps({"tier": cand["tier"], "url": cand["base_url"], "status": code, "body": body, "fallback_errors": errs}, indent=2))
+        print(json.dumps({
+            "tier": cand["tier"],
+            "url": cand["base_url"],
+            "status": code,
+            "tls": tls_info,
+            "body": body,
+            "fallback_errors": errs,
+        }, indent=2))
         return
 
     if args.action == "init":
@@ -429,17 +530,42 @@ def main() -> None:
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "lan-mcp-client", "version": "2.0"},
+                "clientInfo": {"name": "lan-mcp-client", "version": "2.1"},
             },
         }
-        cand, code, raw, errs = execute_with_fallback(candidates, "POST", "/mcp", token=token, body=rpc, timeout=max(args.timeout, 8.0))
-        print(json.dumps({"tier": cand["tier"], "url": cand["mcp_url"], "status": code, "body_preview": raw[:400], "fallback_errors": errs}, indent=2))
+        cand, code, raw, tls_info, errs = execute_with_fallback(
+            candidates, "POST", "/mcp", token=token, body=rpc, timeout=max(args.timeout, 8.0)
+        )
+        print(json.dumps({
+            "tier": cand["tier"],
+            "url": cand["mcp_url"],
+            "status": code,
+            "tls": tls_info,
+            "body_preview": raw[:400],
+            "fallback_errors": errs,
+        }, indent=2))
         return
 
     if args.action == "probe-auth":
-        cand, c_no, _, errs = execute_with_fallback(candidates, "GET", "/lan/health", token=None, timeout=args.timeout)
-        c_bad, _ = http_request_url(cand["base_url"], "GET", "/lan/health", token="invalid-wrong-token-00000000", timeout=args.timeout)
-        c_ok, raw_ok = http_request_url(cand["base_url"], "GET", "/lan/health", token=token, timeout=args.timeout)
+        cand, c_no, _, tls_info, errs = execute_with_fallback(
+            candidates, "GET", "/lan/health", token=None, timeout=args.timeout
+        )
+        c_bad, _, _ = http_request_url(
+            cand["base_url"],
+            "GET",
+            "/lan/health",
+            token="invalid-wrong-token-00000000",
+            timeout=args.timeout,
+            pinned_sha256=cand.get("pinned_sha256"),
+        )
+        c_ok, raw_ok, _ = http_request_url(
+            cand["base_url"],
+            "GET",
+            "/lan/health",
+            token=token,
+            timeout=args.timeout,
+            pinned_sha256=cand.get("pinned_sha256"),
+        )
         body_host = None
         if c_ok == 200:
             try:
@@ -449,6 +575,7 @@ def main() -> None:
         print(json.dumps({
             "tier": cand["tier"],
             "url": cand["base_url"],
+            "tls": tls_info,
             "no_token_status": c_no,
             "wrong_token_status": c_bad,
             "valid_token_status": c_ok,

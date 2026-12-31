@@ -7,6 +7,9 @@ wrangler.toml
 .dev.vars
 *.pem
 *.key
+*.crt
+pinned_sha256.txt
+lan-bridge/tls/
 
 # Logs, backups, and temp files
 *.log
