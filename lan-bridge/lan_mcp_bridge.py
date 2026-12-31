@@ -1,14 +1,20 @@
-"""Lightweight LAN MCP companion bridge with mDNS (_mcp._tcp.local.) auto-discovery.
+"""Dual-stack LAN & IPv6 P2P MCP companion bridge with mDNS (_mcp._tcp.local.) auto-discovery.
 
 - Runs alongside the existing 127.0.0.1:8000 windows-mcp / Cloudflare Tunnel service
   without modifying or restarting it.
+- Binds dual-stack on [::]:8001 (IPV6_V6ONLY=0) so IPv4 and IPv6 are served simultaneously
+  (falls back to 0.0.0.0 only if dual-stack bind fails).
 - Enforces:
-    1) Source IP allowlist: RFC 1918 private LAN and loopback (403 otherwise),
-       with IPv4-mapped IPv6 unwrapping.
+    1) Source IP allowlist:
+       - IPv4: RFC 1918 private LAN (10/8, 172.16/12, 192.168/16) and loopback (127/8).
+               Public IPv4 is rejected with 403 (::ffff:x.x.x.x unwrapped first).
+       - IPv6: ::1/128, fc00::/7, fe80::/10, and global unicast 2000::/3 (strictly guarded
+               by the constant-time shared Bearer token).
     2) Shared Bearer token read directly from remote.toml [server].auth_key
        using constant-time comparison (401 otherwise).
-- Announces <HOST>._mcp._tcp.local. bound strictly to the physical LAN IP
-  (avoiding TUN / Fake-IP virtual interfaces such as 198.18.0.0/15).
+- Announces <HOST>._mcp._tcp.local. bound strictly to the physical LAN IPv4
+  (avoiding TUN / Fake-IP virtual interfaces such as 198.18.0.0/15) with optional
+  global IPv6 TXT record hint.
 - Proxies authenticated requests (including streamable-http / SSE) to the local
   upstream MCP server (default http://127.0.0.1:8000).
 """
@@ -36,15 +42,22 @@ SERVICE_TYPE = "_mcp._tcp.local."
 DEFAULT_LAN_PORT = 8001
 DEFAULT_UPSTREAM_HOST = "127.0.0.1"
 DEFAULT_UPSTREAM_PORT = 8000
+
 PRIVATE_LAN_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
 )
-ALLOWED_NETWORKS = PRIVATE_LAN_NETWORKS + (
+ALLOWED_IPV4_NETWORKS = PRIVATE_LAN_NETWORKS + (
     ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
 )
+ALLOWED_IPV6_NETWORKS = (
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("2000::/3"),
+)
+GLOBAL_IPV6_NET = ipaddress.ip_network("2000::/3")
 # Exclude Fake-IP / benchmarking range often used by TUN proxies (e.g. Mihomo/Clash).
 EXCLUDED_NETWORKS = (
     ipaddress.ip_network("198.18.0.0/15"),
@@ -93,7 +106,6 @@ def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: Optional[str] 
         if matching:
             return matching[0]
 
-    # Try routing table probe; ignore TUN/Fake-IP or non-RFC1918 results.
     for probe_target in ("10.255.255.255", "192.168.0.1", "172.16.0.1"):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -109,45 +121,99 @@ def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: Optional[str] 
 
     if candidates and not subnet_prefix:
         return candidates[0]
-
-    detail = f" matching prefix {subnet_prefix}" if subnet_prefix else ""
     raise RuntimeError(
-        f"Could not auto-detect a physical RFC 1918 LAN IP{detail}. "
-        "Please pass --lan-ip <YOUR_LAN_IP> or set LAN_MCP_IP."
+        "Could not detect a usable physical RFC 1918 LAN IPv4 address. "
+        "Pass --lan-ip <ip> or set LAN_MCP_IP."
     )
 
 
-def default_config_path() -> Path:
-    script_dir = Path(__file__).resolve().parent
-    local_cfg = script_dir / "remote.toml"
-    if local_cfg.exists():
-        return local_cfg
-    parent_cfg = script_dir.parent / "remote.toml"
-    if parent_cfg.exists():
-        return parent_cfg
-    return local_cfg
+def is_global_unicast_ipv6(ip_str: str) -> bool:
+    clean = ip_str.split("%", 1)[0].strip()
+    try:
+        addr = ipaddress.ip_address(clean)
+    except ValueError:
+        return False
+    return addr.version == 6 and addr in GLOBAL_IPV6_NET and not addr.is_private
+
+
+def detect_global_ipv6s() -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_ip: str) -> None:
+        clean = raw_ip.split("%", 1)[0].strip()
+        if clean and clean not in seen and is_global_unicast_ipv6(clean):
+            seen.add(clean)
+            found.append(clean)
+
+    # Prefer the OS-selected outbound global IPv6 first (UDP connect sends no packets)
+    for probe in ("2400:3200::1", "2001:4860:4860::8888"):
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        try:
+            sock.connect((probe, 80))
+            _add(sock.getsockname()[0])
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+            _add(info[4][0])
+    except OSError:
+        pass
+
+    return found
 
 
 def load_auth_key(config_path: Path) -> str:
-    if not config_path.exists():
-        raise RuntimeError(f"Config file not found: {config_path}")
     data = tomllib.loads(config_path.read_text(encoding="utf-8"))
     key = data.get("server", {}).get("auth_key", "")
-    if not isinstance(key, str) or not key.strip():
-        raise RuntimeError(f"Missing or empty [server].auth_key in {config_path}")
-    if len(key) < 16:
-        raise RuntimeError(f"[server].auth_key in {config_path} is too short (minimum 16 characters)")
+    if not isinstance(key, str) or len(key) < 16:
+        raise RuntimeError(f"Missing or too-short [server].auth_key in {config_path}")
     return key
 
 
 def is_allowed_ip(ip_str: str) -> bool:
+    clean = ip_str.split("%", 1)[0].strip()
     try:
-        addr = ipaddress.ip_address(ip_str)
+        addr = ipaddress.ip_address(clean)
     except ValueError:
         return False
     if addr.version == 6 and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
-    return any(addr in net for net in ALLOWED_NETWORKS)
+    if addr.version == 4:
+        return any(addr in net for net in ALLOWED_IPV4_NETWORKS)
+    return any(addr in net for net in ALLOWED_IPV6_NETWORKS)
+
+
+class DualStackThreadingHTTPServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self) -> None:
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def create_server(bind: str, port: int, handler_cls) -> tuple[ThreadingHTTPServer, str, bool]:
+    if bind == "::":
+        try:
+            srv = DualStackThreadingHTTPServer(("::", port), handler_cls)
+            srv.daemon_threads = True
+            return srv, "::", True
+        except OSError as exc:
+            sys.stderr.write(f"Dual-stack bind on [::]:{port} failed ({exc}); falling back to 0.0.0.0\n")
+            sys.stderr.flush()
+            srv = ThreadingHTTPServer(("0.0.0.0", port), handler_cls)
+            srv.daemon_threads = True
+            return srv, "0.0.0.0", False
+    if ":" in bind:
+        srv = DualStackThreadingHTTPServer((bind, port), handler_cls)
+        srv.daemon_threads = True
+        return srv, bind, True
+    srv = ThreadingHTTPServer((bind, port), handler_cls)
+    srv.daemon_threads = True
+    return srv, bind, False
 
 
 def make_handler(
@@ -158,6 +224,7 @@ def make_handler(
     upstream_host: str,
     upstream_port: int,
     auth_key_bytes: bytes,
+    dual_stack: bool,
 ):
     class LanMcpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -183,7 +250,7 @@ def make_handler(
         def _check_access(self) -> bool:
             client_ip = self.client_address[0]
             if not is_allowed_ip(client_ip):
-                self._send_json(403, {"error": "Forbidden: RFC1918 private LAN / loopback only"})
+                self._send_json(403, {"error": "Forbidden: disallowed client IP"})
                 return False
             auth_header = self.headers.get("Authorization", "")
             if not auth_header.startswith("Bearer "):
@@ -208,6 +275,7 @@ def make_handler(
                 return
 
             if self.path == "/lan/health" and self.command == "GET":
+                g6 = detect_global_ipv6s()
                 self._send_json(
                     200,
                     {
@@ -216,6 +284,9 @@ def make_handler(
                         "service": f"{host_name}.{SERVICE_TYPE}",
                         "lan_ip": lan_ip,
                         "lan_port": lan_port,
+                        "global_ipv6": g6,
+                        "primary_ipv6": g6[0] if g6 else None,
+                        "dual_stack": dual_stack,
                         "upstream": f"{upstream_host}:{upstream_port}",
                         "mcp_path": "/mcp",
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -287,55 +358,23 @@ def make_handler(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="LAN MCP bridge with mDNS (_mcp._tcp.local.)")
-    parser.add_argument(
-        "--name",
-        default=os.environ.get("LAN_MCP_NAME") or os.environ.get("COMPUTERNAME") or socket.gethostname(),
-        help="Service host name advertised via mDNS",
-    )
-    parser.add_argument(
-        "--config",
-        default=os.environ.get("LAN_MCP_CONFIG") or str(default_config_path()),
-        help="Path to local remote.toml (defaults to script dir or parent dir)",
-    )
-    parser.add_argument(
-        "--lan-ip",
-        default=os.environ.get("LAN_MCP_IP") or None,
-        help="Physical LAN IP to advertise via mDNS (auto-detected if omitted)",
-    )
-    parser.add_argument(
-        "--subnet-prefix",
-        default=os.environ.get("LAN_MCP_SUBNET") or None,
-        help="Optional IPv4 prefix filter for auto-detection (e.g. 192.168.1.)",
-    )
-    parser.add_argument(
-        "--bind",
-        default=os.environ.get("LAN_MCP_BIND") or "0.0.0.0",
-        help="HTTP bind address (default: 0.0.0.0)",
-    )
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=int(os.environ.get("LAN_MCP_PORT", str(DEFAULT_LAN_PORT))),
-        help=f"LAN bridge listening port (default: {DEFAULT_LAN_PORT})",
-    )
-    parser.add_argument(
-        "--upstream-host",
-        default=os.environ.get("LAN_MCP_UPSTREAM_HOST") or DEFAULT_UPSTREAM_HOST,
-        help=f"Local upstream MCP host (default: {DEFAULT_UPSTREAM_HOST})",
-    )
-    parser.add_argument(
-        "--upstream-port",
-        type=int,
-        default=int(os.environ.get("LAN_MCP_UPSTREAM_PORT", str(DEFAULT_UPSTREAM_PORT))),
-        help=f"Local upstream MCP port (default: {DEFAULT_UPSTREAM_PORT})",
-    )
+    default_config = Path(__file__).resolve().parent.parent / "remote.toml"
+    parser = argparse.ArgumentParser(description="Dual-stack LAN/IPv6 MCP bridge with mDNS (_mcp._tcp.local.)")
+    parser.add_argument("--name", default=os.environ.get("COMPUTERNAME") or socket.gethostname())
+    parser.add_argument("--config", default=str(default_config), help="Path to remote.toml")
+    parser.add_argument("--lan-ip", default=os.environ.get("LAN_MCP_IP"), help="Physical LAN IPv4 to advertise via mDNS")
+    parser.add_argument("--subnet-prefix", default=os.environ.get("LAN_MCP_SUBNET"), help="Optional subnet prefix filter")
+    parser.add_argument("--bind", default="::", help="HTTP bind address (default :: for dual-stack)")
+    parser.add_argument("--port", type=int, default=DEFAULT_LAN_PORT)
+    parser.add_argument("--upstream-host", default=DEFAULT_UPSTREAM_HOST)
+    parser.add_argument("--upstream-port", type=int, default=DEFAULT_UPSTREAM_PORT)
     args = parser.parse_args()
 
     host_name = args.name
     config_path = Path(args.config)
     auth_key = load_auth_key(config_path)
     lan_ip = detect_lan_ip(args.lan_ip, args.subnet_prefix)
+    g6 = detect_global_ipv6s()
 
     handler_cls = make_handler(
         host_name=host_name,
@@ -344,9 +383,30 @@ def main() -> None:
         upstream_host=args.upstream_host,
         upstream_port=args.upstream_port,
         auth_key_bytes=auth_key.encode("utf-8"),
+        dual_stack=args.bind == "::" or ":" in args.bind,
     )
-    server = ThreadingHTTPServer((args.bind, args.port), handler_cls)
-    server.daemon_threads = True
+    server, actual_bind, dual_stack = create_server(args.bind, args.port, handler_cls)
+    if not dual_stack and (args.bind == "::" or ":" in args.bind):
+        server.RequestHandlerClass = make_handler(
+            host_name=host_name,
+            lan_ip=lan_ip,
+            lan_port=args.port,
+            upstream_host=args.upstream_host,
+            upstream_port=args.upstream_port,
+            auth_key_bytes=auth_key.encode("utf-8"),
+            dual_stack=False,
+        )
+
+    props = {
+        b"host": host_name.encode("utf-8"),
+        b"path": b"/mcp",
+        b"health": b"/lan/health",
+        b"auth": b"bearer",
+        b"transport": b"streamable-http",
+        b"proto": b"2",
+    }
+    if g6:
+        props[b"ipv6"] = g6[0].encode("utf-8")
 
     zc = Zeroconf(interfaces=[lan_ip], ip_version=IPVersion.V4Only)
     info = ServiceInfo(
@@ -355,20 +415,14 @@ def main() -> None:
         addresses=[socket.inet_aton(lan_ip)],
         port=args.port,
         server=f"{host_name}.local.",
-        properties={
-            b"host": host_name.encode("utf-8"),
-            b"path": b"/mcp",
-            b"health": b"/lan/health",
-            b"auth": b"bearer",
-            b"transport": b"streamable-http",
-            b"proto": b"1",
-        },
+        properties=props,
     )
     zc.register_service(info, allow_name_change=True)
 
     ts = datetime.datetime.now().isoformat(timespec="seconds")
     sys.stdout.write(
-        f"[{ts}] LAN MCP bridge started: name={host_name} ip={lan_ip} bind={args.bind}:{args.port} "
+        f"[{ts}] LAN MCP bridge started: name={host_name} ip={lan_ip} "
+        f"global_ipv6={g6[0] if g6 else 'none'} bind={actual_bind}:{args.port} dual_stack={dual_stack} "
         f"upstream={args.upstream_host}:{args.upstream_port} mdns={info.name} auth_len={len(auth_key)}\n"
     )
     sys.stdout.flush()
