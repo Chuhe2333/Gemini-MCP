@@ -82,6 +82,13 @@ class _RawMouse(ctypes.Structure):
     ]
 
 
+class _RawHid(ctypes.Structure):
+    _fields_ = [
+        ("dwSizeHid", wintypes.DWORD),
+        ("dwCount", wintypes.DWORD),
+    ]
+
+
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 _user32.GetAsyncKeyState.restype = ctypes.c_short
@@ -235,12 +242,44 @@ def _read_raw_mouse(lparam: int) -> tuple[int, int, int] | None:
     ):
         return None
     header = ctypes.cast(buffer, ctypes.POINTER(_RawHeader)).contents
-    if header.dwType != 0 or not header.hDevice:
+    if header.dwType != 0:
         return None
     mouse = _RawMouse.from_buffer_copy(buffer, header_size)
     if mouse.usFlags & 1:
         return None
-    return int(header.hDevice), mouse.lLastX, mouse.lLastY
+    return int(header.hDevice or 0), mouse.lLastX, mouse.lLastY
+
+
+def _read_raw_touchpad(lparam: int) -> int | None:
+    """Read a Precision Touchpad HID report (RIM_TYPEHID, UsagePage=0x0D/0x05).
+
+    Returns the non-zero hardware device handle when a non-empty report arrives;
+    AI SendInput never produces RIM_TYPEHID touchpad reports.
+    """
+    size = wintypes.UINT()
+    header_size = ctypes.sizeof(_RawHeader)
+    if (
+        _user32.GetRawInputData(lparam, 0x10000003, None, ctypes.byref(size), header_size)
+        == 0xFFFFFFFF
+    ):
+        return None
+    if size.value < header_size + ctypes.sizeof(_RawHid):
+        return None
+    buffer = ctypes.create_string_buffer(size.value)
+    if (
+        _user32.GetRawInputData(lparam, 0x10000003, buffer, ctypes.byref(size), header_size)
+        == 0xFFFFFFFF
+    ):
+        return None
+    header = ctypes.cast(buffer, ctypes.POINTER(_RawHeader)).contents
+    if header.dwType != 2 or not header.hDevice:
+        return None
+    hid = _RawHid.from_buffer_copy(buffer, header_size)
+    if hid.dwSizeHid == 0 or hid.dwCount == 0:
+        return None
+    if size.value < header_size + ctypes.sizeof(_RawHid) + hid.dwSizeHid * hid.dwCount:
+        return None
+    return int(header.hDevice)
 
 
 def _interactive_desktop() -> bool:
@@ -304,6 +343,7 @@ def run_input_monitor(owner: Any) -> None:
     atom = _user32.RegisterClassExW(ctypes.byref(wc))
     hwnd = None
     registered = False
+    touchpad_registered = False
     # Auto-reset: one SetEvent from any thread ends exactly one wait.
     wake = wintypes.HANDLE(_kernel32.CreateEventW(None, False, False, None))
     owner._pump_event = wake.value
@@ -319,6 +359,12 @@ def run_input_monitor(owner: Any) -> None:
         if not _user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)):
             raise ctypes.WinError(ctypes.get_last_error())
         registered = True
+        touchpad_device = _RawDevice(0x0D, 0x05, 0x100, hwnd)  # Touch Pad, RIDEV_INPUTSINK.
+        touchpad_registered = bool(
+            _user32.RegisterRawInputDevices(
+                ctypes.byref(touchpad_device), 1, ctypes.sizeof(touchpad_device)
+            )
+        )
         owner._install_hooks(instance)
         owner._ready.set()
         last_rotate = time.monotonic()
@@ -373,6 +419,11 @@ def run_input_monitor(owner: Any) -> None:
         if registered:
             removed = _RawDevice(1, 2, 1, None)  # RIDEV_REMOVE.
             _user32.RegisterRawInputDevices(ctypes.byref(removed), 1, ctypes.sizeof(removed))
+        if touchpad_registered:
+            removed_tp = _RawDevice(0x0D, 0x05, 1, None)  # RIDEV_REMOVE.
+            _user32.RegisterRawInputDevices(
+                ctypes.byref(removed_tp), 1, ctypes.sizeof(removed_tp)
+            )
         if hwnd:
             _user32.DestroyWindow(hwnd)
         if atom:

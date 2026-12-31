@@ -160,6 +160,85 @@ class ControlNotifier:
             logger.debug("MCP control notification failed; session removed", exc_info=True)
 
 
+# Show the screen-edge glow overlay and wake the monitor for every MCP tool call
+# (including non-gated tools like PowerShell/Screenshot under policy="relaxed")
+# without acquiring the desktop ownership gate or injecting synthetic input.
+_glow_lock = threading.Lock()
+_glow_active_calls = 0
+_glow_generation = 0
+_GLOW_HOLD_AFTER_SECONDS = 10.0
+_wake_lock = threading.Lock()
+_last_wake_broadcast = 0.0
+_WAKE_BROADCAST_COOLDOWN_SECONDS = 2.0
+
+
+def _wake_display_sync() -> None:
+    """Wake an off/standby monitor and reset display/system idle timers.
+
+    Uses SetThreadExecutionState + SendMessageTimeoutW(SC_MONITORPOWER, -1)
+    so it never injects synthetic mouse/keyboard input (avoiding USER_CONTROL
+    false positives) and cannot block on a hung top-level window. Cannot bypass
+    the Windows lock screen.
+    """
+    global _last_wake_broadcast
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        ES_SYSTEM_REQUIRED = 0x00000001
+        ES_DISPLAY_REQUIRED = 0x00000002
+        kernel32.SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+
+        now = time.monotonic()
+        with _wake_lock:
+            do_broadcast = (now - _last_wake_broadcast) >= _WAKE_BROADCAST_COOLDOWN_SECONDS
+            if do_broadcast:
+                _last_wake_broadcast = now
+        if do_broadcast:
+            user32 = ctypes.windll.user32
+            HWND_BROADCAST = 0xFFFF
+            WM_SYSCOMMAND = 0x0112
+            SC_MONITORPOWER = 0xF170
+            SMTO_ABORTIFHUNG = 0x0002
+            result = ctypes.c_size_t(0)
+            user32.SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SYSCOMMAND,
+                SC_MONITORPOWER,
+                -1,
+                SMTO_ABORTIFHUNG,
+                500,
+                ctypes.byref(result),
+            )
+    except Exception:
+        logger.debug("Could not wake display for MCP call", exc_info=True)
+
+
+def _glow_show_sync() -> None:
+    try:
+        from windows_mcp.desktop import control_overlay
+        control_overlay.set_mcp_glow(True)
+    except Exception:
+        logger.debug("Could not activate MCP glow overlay", exc_info=True)
+
+
+def _glow_hide_if_idle_sync(gen: int) -> None:
+    try:
+        with _glow_lock:
+            if _glow_active_calls > 0 or _glow_generation != gen:
+                return
+        from windows_mcp.desktop import control_overlay
+        control_overlay.set_mcp_glow(False)
+    except Exception:
+        logger.debug("Could not deactivate MCP glow overlay", exc_info=True)
+
+
+async def _glow_release_after(gen: int, remaining: float) -> None:
+    if remaining > 0:
+        await asyncio.sleep(remaining)
+    await asyncio.to_thread(_glow_hide_if_idle_sync, gen)
+
+
 class ControlToolGate(Middleware):
     """Apply one configured ownership policy at the MCP boundary."""
 
@@ -233,6 +312,7 @@ class ControlToolGate(Middleware):
         name = context.message.name
         if name == "ControlStatus":
             return await call_next(context)
+        asyncio.create_task(asyncio.to_thread(_wake_display_sync))
         if not self.controller.enabled:
             # Explicit opt-out only: a failed enabled controller still fails closed.
             # Keep shared desktop operations serialized, without creating a lease.
@@ -244,8 +324,24 @@ class ControlToolGate(Middleware):
             self.controller.policy, name, getattr(context.message, "arguments", None)
         ):
             # Background work neither waits for the desktop lock nor creates a lease.
-            # Resource-specific serialization (such as the UIA worker) still applies.
-            return await call_next(context)
+            # Drive the independent edge-glow bit regardless of controller state ("ai"/"user"/etc.).
+            global _glow_active_calls, _glow_generation
+            with _glow_lock:
+                _glow_active_calls += 1
+                _glow_generation += 1
+                should_show = _glow_active_calls == 1
+            if should_show:
+                await asyncio.to_thread(_glow_show_sync)
+            try:
+                return await call_next(context)
+            finally:
+                with _glow_lock:
+                    _glow_active_calls = max(0, _glow_active_calls - 1)
+                    _glow_generation += 1
+                    my_gen = _glow_generation
+                    should_release = _glow_active_calls == 0
+                if should_release:
+                    asyncio.create_task(_glow_release_after(my_gen, _GLOW_HOLD_AFTER_SECONDS))
         # Waiting behind an already running external command must not hide a
         # user takeover. Poll ownership while waiting, then recheck under lock.
         from windows_mcp.desktop.control import ControlBlocked
@@ -295,6 +391,12 @@ class ControlToolGate(Middleware):
             # shared ownership generation used by subsequent calls.
             request_closed = threading.Event()
             request_marker = current_request_closed.set(request_closed)
+            with _glow_lock:
+                _glow_active_calls += 1
+                _glow_generation += 1
+                _gui_glow_show = _glow_active_calls == 1
+            if _gui_glow_show:
+                await asyncio.to_thread(_glow_show_sync)
             try:
                 # A synchronous indicator failure can invalidate the lease
                 # during begin_call's state notification.
@@ -331,5 +433,12 @@ class ControlToolGate(Middleware):
                 current_steps.reset(steps_token)
                 current_token.reset(context_token)
                 self.controller.end_call(token)
+                with _glow_lock:
+                    _glow_active_calls = max(0, _glow_active_calls - 1)
+                    _glow_generation += 1
+                    _gui_gen = _glow_generation
+                    _gui_should_release = _glow_active_calls == 0
+                if _gui_should_release:
+                    asyncio.create_task(_glow_release_after(_gui_gen, _GLOW_HOLD_AFTER_SECONDS))
         finally:
             self._call_lock.release()

@@ -283,6 +283,7 @@ class _Indicator:
         self.active = False
         self.pending = False
         self.consent = False
+        self.mcp_glow = False
         self.ripple: tuple[int, int] | None = None
         self.suspended = 0
         self.stopping = False
@@ -312,6 +313,7 @@ class _Indicator:
         active: bool | None = None,
         pending: bool | None = None,
         consent: bool | None = None,
+        mcp_glow: bool | None = None,
         suspended: int = 0,
         generation: int | None = None,
     ) -> bool:
@@ -329,6 +331,7 @@ class _Indicator:
             prior_active = self.active
             prior_pending = self.pending
             prior_consent = self.consent
+            prior_mcp_glow = self.mcp_glow
             prior_suspended = self.suspended
             if generation is not None:
                 self.generation = generation
@@ -338,6 +341,8 @@ class _Indicator:
                 self.pending = pending
             if consent is not None:
                 self.consent = consent
+            if mcp_glow is not None:
+                self.mcp_glow = mcp_glow
             self.suspended += suspended
             if self.suspended < 0:
                 self.suspended = 0
@@ -364,6 +369,7 @@ class _Indicator:
                     self.active = prior_active
                     self.pending = prior_pending
                     self.consent = prior_consent
+                    self.mcp_glow = prior_mcp_glow
                     self.suspended = prior_suspended
                     # Bump the version so the owner redraws the restored state and a late apply
                     # of the dropped request is never taken as its ack.
@@ -454,17 +460,20 @@ class _Indicator:
                 with self.condition:
                     if self.stopping:
                         return
-                    active, pending = self.active, self.pending
+                    active, pending, mcp_glow = self.active, self.pending, self.mcp_glow
                     suspended, version = self.suspended, self.version
                     # A consent prompt shows amber edges alone; its dialog explains them.
-                    shown = active or self.consent
-                    amber = pending or not active
+                    # Non-GUI MCP glow shows pure blue edge glow without notice banner or cursor ring.
+                    shown = active or mcp_glow or self.consent
+                    amber = pending or (not active and not mcp_glow)
+                    show_notice = active
+                    show_cursor = active and not amber
                     ripple, self.ripple = self.ripple, None
                 if shown:
                     if not was_shown:
                         breath_started = time.monotonic()
                     current_rects = _monitor_rects()
-                    if ring is None or current_rects != rects or mode != (amber, active):
+                    if ring is None or current_rects != rects or mode != (amber, show_notice):
                         for layer in reversed(layers):
                             layer.close()
                         layers = []
@@ -472,9 +481,9 @@ class _Indicator:
                             ring.close()
                             ring = None
                         layers, ring = _build_layers(
-                            current_rects, amber, beat=self._beat, notice=active
+                            current_rects, amber, beat=self._beat, notice=show_notice
                         )
-                        rects, mode = current_rects, (amber, active)
+                        rects, mode = current_rects, (amber, show_notice)
                         visible = False
                     if suspended:
                         if visible:
@@ -487,15 +496,15 @@ class _Indicator:
                         for layer in layers:
                             if layer.breathes:
                                 layer.set_opacity(opacity)
-                        if not amber:
+                        if show_cursor:
                             ring.set_opacity(opacity)
                         if not visible:
                             for layer in layers:
                                 layer.show()
-                            if not amber:
+                            if show_cursor:
                                 ring.show()
                             visible = True
-                        if not amber:
+                        if show_cursor:
                             point = wintypes.POINT()
                             if _user32.GetCursorPos(ctypes.byref(point)):
                                 ring.move(point.x - _CURSOR_SIZE // 2, point.y - _CURSOR_SIZE // 2)
@@ -510,7 +519,7 @@ class _Indicator:
                 if ripple is not None:
                     ripple_point, ripple_start = ripple, time.monotonic()
                 frame = -1
-                if ripple_start is not None and visible and not amber:
+                if ripple_start is not None and visible and show_cursor:
                     elapsed = time.monotonic() - ripple_start
                     frame = int(elapsed / _RIPPLE_SECONDS * _RIPPLE_FRAMES)
                 if 0 <= frame < _RIPPLE_FRAMES:
@@ -681,6 +690,31 @@ def set_consent(consent: bool) -> bool:
         if indicator:
             return indicator.change(consent=consent)
     return True
+
+
+def set_mcp_glow(active: bool, *, epoch: int | None = None) -> bool:
+    """Display or hide pure edge-glow indication for non-GUI MCP tool calls.
+
+    Independent of GUI control ownership flags (active/pending/consent) and
+    generation, so entering user state cannot hide an active MCP glow and
+    clearing MCP glow cannot clear an active GUI control lease.
+    """
+
+    def apply() -> bool:
+        with _lock:
+            indicator = _instance
+            if epoch is not None and epoch != _epoch:
+                return False
+        if indicator is None:
+            if not active:
+                return True
+            raise RuntimeError("AI control indicator has not started")
+        return indicator.change(mcp_glow=active)
+
+    if active:
+        with _capture_lock:
+            return apply()
+    return apply()
 
 
 def ripple(x: int, y: int) -> None:

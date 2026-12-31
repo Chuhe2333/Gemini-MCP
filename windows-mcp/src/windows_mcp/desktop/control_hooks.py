@@ -11,6 +11,7 @@ from windows_mcp.desktop.control_win32 import (
     _key,
     _mouse_button,
     _read_raw_mouse,
+    _read_raw_touchpad,
     _user32,
 )
 
@@ -52,10 +53,14 @@ def physical_mouse(owner: Any, code: int, wparam: int, lparam: int) -> int:
         # the coordinator in "user" forever, so only a button or real cursor
         # displacement counts. Motion is still swallowed, but does not interrupt
         # AI until the raw accumulator confirms a deliberate takeover.
-        active = button is not None or point != owner._last_point
+        moved = point != owner._last_point
+        active = button is not None or moved
         owner._last_point = point
         if active:
-            owner._last_physical_event = time.monotonic()
+            now = time.monotonic()
+            owner._last_physical_event = now
+            if moved:
+                owner._last_non_injected_move = now
         if button:
             if button[1]:
                 owner._mouse_down.add(button[0])
@@ -152,10 +157,15 @@ def physical_key(owner: Any, code: int, wparam: int, lparam: int) -> int:
 
 
 def raw_input(owner: Any, lparam: int) -> None:
-    """Queue relative mouse data from a device, independent of injected input."""
+    """Queue relative mouse data or immediate Precision Touchpad HID reports."""
     raw = _read_raw_mouse(lparam)
     if raw is None:
-        return  # Null devices can be touchpads; do not infer source.
+        touchpad = _read_raw_touchpad(lparam)
+        if touchpad is not None:
+            now = time.monotonic()
+            owner._last_physical_event = now
+            owner._queue(("touchpad", touchpad, now))
+        return
     if not raw[1] and not raw[2]:
         return  # A zero-delta report is device chatter, not user activity.
     owner._last_physical_event = time.monotonic()

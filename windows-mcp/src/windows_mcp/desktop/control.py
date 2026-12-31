@@ -82,6 +82,7 @@ class ControlCoordinator:
         self._active_call_since: float | None = None
         self._last_user = 0.0
         self._last_physical_event = 0.0  # Written before hook events enter the queue.
+        self._last_non_injected_move = 0.0  # Updated only on non-injected WH_MOUSE_LL moves.
         self._last_point: tuple[int, int] | None = None  # Cursor baseline for activity.
         self._last_move = 0.0
         self._motion_since = 0.0
@@ -759,7 +760,7 @@ class ControlCoordinator:
                 # Queued events carry no stamp; if the newest input predates the
                 # consent floor, so does every event still waiting in the queue.
                 user_input = (
-                    kind in ("key", "point", "raw")
+                    kind in ("key", "point", "raw", "touchpad")
                     and self._last_physical_event >= self._input_floor
                 )
                 if user_input and self._state == "ai" and not self._visual_armed:
@@ -775,21 +776,34 @@ class ControlCoordinator:
                 elif user_input and self._state in ("ready", "user"):
                     self._last_user = now
                     changed = self._set_locked("user") or changed
+                elif kind == "touchpad" and self._state == "ai":
+                    stamp = event[2] if len(event) > 2 else now
+                    if stamp >= max(self._motion_since, self._input_floor):
+                        self._last_user = now
+                        changed = self._set_locked("user") or changed
                 elif kind == "raw" and self._state == "ai":
                     device, dx, dy = event[1:4]
                     stamp = event[4] if len(event) > 4 else now
                     if (dx or dy) and stamp >= max(self._motion_since, self._input_floor):
-                        if device != self._raw_device or stamp - self._last_move >= 0.5:
-                            self._raw_distance = 0.0
-                        self._raw_device = device
-                        self._last_move = stamp
-                        # Sum path length, not signed displacement. Keep motion
-                        # in native device units; hook coordinates include AI
-                        # cursor movement and must not contribute a second time.
-                        self._raw_distance += math.hypot(dx, dy)
-                        if self._raw_distance >= self.mouse_takeover_units:
-                            self._last_user = now
-                            changed = self._set_locked("user") or changed
+                        # Precision Touchpads can report hDevice=0 on WM_INPUT, just like
+                        # AI SendInput. Only count device=0 motion when backed by a recent
+                        # non-injected WH_MOUSE_LL move (SendInput sets LLMHF_INJECTED=1).
+                        last_move_ll = self._last_non_injected_move
+                        non_injected_ok = device != 0 or (
+                            last_move_ll > 0.0 and -0.05 <= stamp - last_move_ll <= 0.1
+                        )
+                        if non_injected_ok:
+                            if device != self._raw_device or stamp - self._last_move >= 0.5:
+                                self._raw_distance = 0.0
+                            self._raw_device = device
+                            self._last_move = stamp
+                            # Sum path length, not signed displacement. Keep motion
+                            # in native device units; hook coordinates include AI
+                            # cursor movement and must not contribute a second time.
+                            self._raw_distance += math.hypot(dx, dy)
+                            if self._raw_distance >= self.mouse_takeover_units:
+                                self._last_user = now
+                                changed = self._set_locked("user") or changed
             result = self._snapshot_locked(now)
         if changed:
             self._notify(result)
