@@ -1,10 +1,10 @@
 # Gemini MCP — AI 自动部署执行文档（AI_DEPLOY.md）
 
-> 本文档专为 AI 助手（Gemini / Claude / Codex 等）编写。**当用户直接把本项目链接 `https://github.com/Chuhe2333/Gemini-MCP` 发给你并要求部署时**，请先判断用户属于 **场景 A（单台机器部署）** 还是 **场景 B（多台机器部署与互联）**，然后按对应流程执行。
+> 本文档专为 AI 助手（Gemini / Claude / Codex 等）编写。**当用户直接把本项目链接 `https://github.com/Chuhe2333/Win-MCP-Bridge` 发给你并要求部署时**，请先判断用户属于 **场景 A（单台机器部署）** 还是 **场景 B（多台机器部署与互联）**，然后按对应流程执行。
 
 ## AI 收到仓库链接后的默认启动动作
 
-当用户只粘贴了 `https://github.com/Chuhe2333/Gemini-MCP`（或附带“帮我部署这个项目”）时，请依次执行：
+当用户只粘贴了 `https://github.com/Chuhe2333/Win-MCP-Bridge`（或附带“帮我部署这个项目”）时，请依次执行：
 
 1. **先拉取或读取仓库文件**：读取 `AI_DEPLOY.md`、`worker.js`、`generate-secrets.py` / `generate-secrets.ps1`、`oauth-credentials.example.json`、`remote.example.toml`、`serve_named.py` 及（多机场景下的）`lan-bridge/`。
 2. **确认部署规模**：

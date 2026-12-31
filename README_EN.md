@@ -10,10 +10,10 @@ Simply connect **Cloudflare MCP (Cloudflare Api)** in your AI assistant (Gemini 
 You can copy and send this prompt directly:
 
 ```text
-Please read AI_DEPLOY.md from https://github.com/Chuhe2333/Gemini-MCP and help me deploy Gemini MCP
+Please read AI_DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and help me deploy Gemini MCP
 ```
 
-> Or simply paste `https://github.com/Chuhe2333/Gemini-MCP` and ask your AI to "deploy this project for me."
+> Or simply paste `https://github.com/Chuhe2333/Win-MCP-Bridge` and ask your AI to "deploy this project for me."
 
 ## Features
 

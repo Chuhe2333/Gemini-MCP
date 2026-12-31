@@ -10,10 +10,10 @@
 可直接复制发送这一句：
 
 ```text
-请读取 https://github.com/Chuhe2333/Gemini-MCP 的 AI_DEPLOY.md 并帮我部署 Gemini MCP
+请读取 https://github.com/Chuhe2333/Win-MCP-Bridge 的 AI_DEPLOY.md 并帮我部署 Gemini MCP
 ```
 
-> 也可以只丢链接 `https://github.com/Chuhe2333/Gemini-MCP`，告诉 AI「帮我部署这个项目」。
+> 也可以只丢链接 `https://github.com/Chuhe2333/Win-MCP-Bridge`，告诉 AI「帮我部署这个项目」。
 
 ## 特性
 
