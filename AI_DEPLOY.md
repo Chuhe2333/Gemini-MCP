@@ -1,29 +1,37 @@
 # Gemini MCP — AI 自动部署执行文档（AI_DEPLOY.md）
 
-> 本文档专为 AI 助手（Gemini / Claude / Codex 等）编写。**当用户直接把本项目链接 `https://github.com/Chuhe2333/Gemini-MCP` 发给你并要求部署时**，请直接按本文件执行完整自动化部署流程。
+> 本文档专为 AI 助手（Gemini / Claude / Codex 等）编写。**当用户直接把本项目链接 `https://github.com/Chuhe2333/Gemini-MCP` 发给你并要求部署时**，请先判断用户属于 **场景 A（单台机器部署）** 还是 **场景 B（多台机器部署与互联）**，然后按对应流程执行。
 
 ## AI 收到仓库链接后的默认启动动作
 
 当用户只粘贴了 `https://github.com/Chuhe2333/Gemini-MCP`（或附带“帮我部署这个项目”）时，请依次执行：
 
-1. **先拉取或读取仓库文件**：读取 `AI_DEPLOY.md`、`worker.js`、`generate-secrets.py` / `generate-secrets.ps1`、`oauth-credentials.example.json`、`remote.example.toml`、`serve_named.py` 等文件。
-2. **检查 Cloudflare MCP 连接**：确认已连接 Cloudflare MCP（Cloudflare Api），否则提示用户先添加后再继续。
-3. **确认域名与子域名**：列出账户 Zones，请用户确认主域名、子域名（默认推荐 `mcp.<domain>`）和端口（默认 `8000`）。
-4. **自动生成 CSPRNG 密钥（已有绝不覆盖）**：使用内置脚本或 CSPRNG 自动生成缺失/空的密钥，严格保留已有非空密钥。
-5. **配置 Tunnel / DNS / Worker**：按步骤创建或复用 Tunnel、配置 Ingress 与 Proxied CNAME、部署 `worker.js`、补全缺失 Secret、绑定 Route。
-6. **启动并验证**：启动本地 MCP 服务与 `cloudflared`，验证公网 HTTPS 健康检查与 OAuth 元数据端点，并引导用户在 Gemini 中完成连接。
+1. **先拉取或读取仓库文件**：读取 `AI_DEPLOY.md`、`worker.js`、`generate-secrets.py` / `generate-secrets.ps1`、`oauth-credentials.example.json`、`remote.example.toml`、`serve_named.py` 及（多机场景下的）`lan-bridge/`。
+2. **确认部署规模**：
+   - 仅将**一台 Windows 电脑**接入 Gemini → 执行 **场景 A（单台机器部署）**，`lan-bridge/` **完全可选、可跳过**。
+   - 需部署**多台 Windows 电脑并让它们直接互联**（IPv6 P2P / LAN IPv4 / mDNS） → 先对每台机器完成 **场景 A**，再执行 **场景 B（多台机器部署与互联）**。
+3. **检查 Cloudflare MCP 连接**：确认已连接 Cloudflare MCP（Cloudflare Api），否则提示用户先添加后再继续。
+4. **确认域名、子域名与设备名**：列出账户 Zones，请用户确认每台机器的主域名、独立子域名（例如 `mcp.<domain>` / `mcp-a.<domain>`、`mcp-b.<domain>`）和端口（默认 `8000`）。
+5. **自动生成 CSPRNG 密钥（已有绝不覆盖）**：使用内置脚本或 CSPRNG 自动生成缺失/空的密钥，严格保留已有非空密钥。
+6. **配置、启动并验证**：按对应场景完成部署与健康/鉴权校验，并引导用户在 Gemini 中完成连接。
 
 ## 安全红线（执行前必读）
 
 1. **严禁覆盖或删除用户无关的 Cloudflare 资源**（其他 Worker、DNS 记录、Tunnel、Route）。
-2. **严禁将密钥提交到 Git 或公开展示**（`oauth-credentials.json`、`remote.toml` 已在 `.gitignore` 中排除）。
-3. **涉及修改 DNS / Tunnel / Worker / 本地系统服务前**，先向用户确认所选域名与子域名（例如 `mcp.<domain>`）。
+2. **严禁将密钥提交到 Git 或公开展示**（`oauth-credentials.json`、`remote.toml`、`peers.json` 等真实配置均不应入库）。
+3. **涉及修改 DNS / Tunnel / Worker / 本地系统服务前**，先向用户确认所选域名与子域名。
 4. **密钥必须由本地 CSPRNG 脚本随机生成**，不要使用固定示例值或弱密码；仓库模板中所有密钥字段必须保持为空字符串 `""`。
 5. **已有密钥绝不覆盖**：若本地 `oauth-credentials.json`、`remote.toml` 或 Cloudflare Worker 中已存在非空密钥，默认必须原样保留，仅补全缺失/空字段；仅在用户明确要求轮换时才可使用 `--force` / `-Force` 覆盖。
+6. **严禁在聊天回复或日志中打印任何明文密钥或 Token**。
+7. **未经用户明确许可，严禁修改 Windows 防火墙规则**。
 
 ---
 
-## 步骤 1：检查前置条件（Cloudflare MCP 与本地环境）
+## 场景 A：单台机器部署（Single-Machine Deployment）
+
+> 若用户只连接一台 PC 到 Gemini，完成本节即可；**`lan-bridge/` 为可选项，单机场景可直接跳过**。
+
+### A.1 检查前置条件（Cloudflare MCP 与本地环境）
 
 1. **检查 Cloudflare MCP 是否已连接**（例如 `Cloudflare Api` MCP）：
    - 若**未连接**，立即停止并提示用户：
@@ -32,73 +40,57 @@
    - 若 AI 已连接本地 Windows 控制工具（如 `windows-mcp`），可直接执行本地步骤；否则输出对应命令让用户在本机运行。
    - 确认本地已安装 `windows-mcp`（通常位于 `%APPDATA%\uv\tools\windows-mcp\Scripts\python.exe`）与 `cloudflared`。
 
----
+### A.2 查询域名并让用户确认
 
-## 步骤 2：查询域名并让用户确认
-
-1. 通过 Cloudflare MCP 调用账户/Zone 查询接口，列出用户 Cloudflare 账户下所有可用域名（Zones）。
+1. 通过 Cloudflare MCP 列出用户 Cloudflare 账户下所有可用域名（Zones）。
 2. 向用户展示域名列表，并询问：
    - 使用哪个**主域名**？
-   - 使用哪个**子域名**？（推荐默认：`mcp.<domain>`，例如 `mcp.example.com`）
+   - 使用哪个**子域名**？（推荐默认：`mcp.<domain>`）
    - 本地 MCP 服务端口？（默认：`8000`）
    - 授权页面显示的设备名称？（可选，默认：`Gemini MCP`）
 
 在用户确认之前，不要创建 DNS、Tunnel 或 Worker。
 
----
+### A.3 自动随机生成密钥
 
-## 步骤 3：由执行部署的 AI 自动随机生成密钥
+**仓库内所有密钥字段默认均为空字符串 `""`**。不要让用户手动编造密码，也不要使用任何硬编码默认值。使用内置零依赖脚本自动生成全部 5 个随机密钥：
 
-**仓库内所有密钥字段默认均为空字符串 `""`**（无任何硬编码或示例密钥）。**强制要求**：不要让用户自己编造或手动提供密码/密钥，也不要使用任何硬编码默认值。**执行本部署文档的 AI 助手必须在部署时自动使用 CSPRNG（密码学安全随机数生成器）生成全部 5 个随机密钥**：
+- PowerShell（Windows 推荐）：
+  ```powershell
+  .\generate-secrets.ps1 -Domain "mcp.<domain>" -Port 8000
+  ```
+- Python 3：
+  ```bash
+  python3 generate-secrets.py --domain "mcp.<domain>" --port 8000
+  ```
 
-- **优先方式（本地有仓库文件时，二选一运行零依赖脚本）**：
-  - PowerShell（Windows 推荐）：
-    ```powershell
-    .\generate-secrets.ps1 -Domain "mcp.<domain>" -Port 8000
-    ```
-  - Python 3：
-    ```bash
-    python3 generate-secrets.py --domain "mcp.<domain>" --port 8000
-    ```
-  - 默认会**原样保留已有非空密钥**，仅补全缺失/空字段。若已存在文件需要主动轮换密钥，追加 `-Force`（PowerShell）或 `--force`（Python）；预览不写入可使用 `-DryRun` / `--dry-run`。
+> 默认会**原样保留已有非空密钥**，仅补全缺失/空字段。主动轮换才追加 `-Force` / `--force`；预览不写入使用 `-DryRun` / `--dry-run`。
 
-- **备选方式（远程执行或无法直接运行脚本时）**：AI 直接调用内置 CSPRNG 命令生成随机值（例如 Python `secrets.token_urlsafe()` / `secrets.token_hex()` 或 PowerShell `RandomNumberGenerator.Fill()`），确保强度不低于以下要求：
-  - `oauth_client_id`：`gemini-mcp-` + 16 位随机十六进制字符（8 字节）
-  - `oauth_client_secret`：32 字节随机 URL-safe Base64
-  - `admin_password`：18 字节随机 URL-safe Base64
-  - `signing_secret`：48 字节随机 URL-safe Base64
-  - `upstream_auth_key`：32 字节随机 URL-safe Base64
+备选方式（远程无法直接运行脚本时）：AI 直接调用 CSPRNG（Python `secrets` / PowerShell `RandomNumberGenerator.Fill()`），强度要求：
+- `oauth_client_id`：`gemini-mcp-` + 16 位随机十六进制字符（8 字节）
+- `oauth_client_secret`：32 字节随机 URL-safe Base64
+- `admin_password`：18 字节随机 URL-safe Base64
+- `signing_secret`：48 字节随机 URL-safe Base64
+- `upstream_auth_key`：32 字节随机 URL-safe Base64
 
-生成后将结果写入本地两个**已被 `.gitignore` 忽略**的文件：
-- `oauth-credentials.json`（含 `issuer`、`mcp_url`、`oauth_client_id`、`oauth_client_secret`、`admin_password`、`signing_secret`、`upstream_auth_key`）
-- `remote.toml`（已写入匹配的 `auth_key` 和端口）
+生成结果写入本地两个被 `.gitignore` 忽略的文件：`oauth-credentials.json` 与 `remote.toml`（匹配写入 `auth_key` 与端口）。**不要在聊天中回显明文密钥。**
 
-**安全约束**：
-- **不要**在聊天回复中回显明文密钥（仅在用户需要首次 OAuth 授权登录或手动填入 Gemini 时，按需提供对应字段或提示用户打开本地 `oauth-credentials.json` 查看）。
-- **严禁**将 `oauth-credentials.json`、`remote.toml` 或任何生成后的密钥提交到 Git。
+### A.4 配置 Cloudflare Tunnel 与 DNS
 
----
-
-## 步骤 4：配置 Cloudflare Tunnel 与 DNS
-
-1. 通过 Cloudflare MCP 查询现有 Tunnel：
-   - 若用户已有可用 Tunnel，确认是否复用；否则创建一个新 Tunnel（例如 `gemini-mcp`）。
+1. 通过 Cloudflare MCP 查询现有 Tunnel；确认复用或新建 Tunnel（例如 `gemini-mcp`）。
 2. 为该 Tunnel 添加 Ingress 规则：
    - Hostname：`mcp.<domain>`
    - Service：`http://127.0.0.1:<PORT>`（默认 `http://127.0.0.1:8000`）
    - 保留末尾兜底规则：`http_status:404`
-3. 通过 Cloudflare MCP 在 `<domain>` Zone 中新增一条 **Proxied（已开启橙色云朵代理）** 的 DNS 记录：
-   - Type：`CNAME`
-   - Name：`mcp`（即完整域名 `mcp.<domain>`）
+3. 在 `<domain>` Zone 中新增一条 **Proxied（橙色云朵代理）** 的 `CNAME` 记录：
+   - Name：`mcp`（完整域名 `mcp.<domain>`）
    - Content：`<TUNNEL_ID>.cfargotunnel.com`
    - Proxied：`true`
 
----
-
-## 步骤 5：部署 OAuth 2.1 代理 Worker
+### A.5 部署 OAuth 2.1 代理 Worker
 
 1. 将仓库中的 `worker.js` 部署为新的 Cloudflare Worker（建议名称：`gemini-mcp-oauth`）。
-2. 先检查该 Worker 是否已存在以下 Secret 绑定（**已有非空 Secret 绝不覆盖，仅补全缺失项**，除非用户明确确认轮换）；值取自本地 `oauth-credentials.json`：
+2. 仅补全缺失的 Secret 绑定（**已有非空 Secret 绝不覆盖**），值取自本地 `oauth-credentials.json`：
 
 | Worker Secret 名称 | 对应 `oauth-credentials.json` 字段 |
 | --- | --- |
@@ -108,53 +100,118 @@
 | `SIGNING_SECRET` | `signing_secret` |
 | `UPSTREAM_AUTH_KEY` | `upstream_auth_key` |
 
-3. （可选）添加普通环境变量 `DEVICE_NAME`，用于在授权页面显示你的设备名。
-4. 为该 Worker 绑定路由（Worker Route）：
-   - Route：`mcp.<domain>/*`
-   - Zone：`<domain>`
+3. （可选）添加普通环境变量 `DEVICE_NAME`，用于在授权页面显示设备名。
+4. 绑定 Worker Route：`mcp.<domain>/*`（所属 Zone：`<domain>`）。
 
----
-
-## 步骤 6：启动本地 MCP 服务并验证
+### A.6 启动本地 MCP 服务并验证
 
 1. 确认 `start-remote.cmd` 能找到 `windows-mcp` 的 Python，且 `serve_named.py` 可读取同目录 `oauth-credentials.json` 中的 `issuer` 作为图标地址（`https://mcp.<domain>/icon.png`）。
-2. 启动本地 MCP 服务：
-   - 直接运行 `start-remote.cmd`，或创建 Windows 计划任务 `Gemini-MCP` 实现开机自启。
-   - 若端口 `8000` 被旧进程占用，可运行 `fix-port-8000.cmd`（需管理员权限）。
-3. 启动 `cloudflared` Tunnel（确保与步骤 4 的 `<TUNNEL_ID>` 对应）。
+2. 启动本地 MCP 服务（`start-remote.cmd`，或创建 Windows 计划任务 `Gemini-MCP` 开机自启；端口 `8000` 被占用时可用管理员权限运行 `fix-port-8000.cmd`）。
+3. 启动对应 `<TUNNEL_ID>` 的 `cloudflared` Tunnel。
 4. 验证公网 HTTPS 端点：
-   - `GET https://mcp.<domain>/health` → 应返回 `{"ok":true,"oauth":"enabled"}`
-   - `GET https://mcp.<domain>/.well-known/oauth-protected-resource` → 应返回 JSON 元数据
-   - `GET https://mcp.<domain>/.well-known/oauth-authorization-server` → 应返回 JSON 元数据
-   - `GET https://mcp.<domain>/icon.png` → 应返回 `200 OK` PNG 图标
+   - `GET https://mcp.<domain>/health` → `{"ok":true,"oauth":"enabled"}`
+   - `GET https://mcp.<domain>/.well-known/oauth-protected-resource` → JSON 元数据
+   - `GET https://mcp.<domain>/.well-known/oauth-authorization-server` → JSON 元数据
+   - `GET https://mcp.<domain>/icon.png` → `200 OK` PNG 图标
+
+### A.7 在 Gemini 中连接自定义 MCP
+
+提示用户打开 `https://gemini.google.com/customize/connectors` → **`+ Custom`**：
+- Server URL：`https://mcp.<domain>/mcp`
+- OAuth Client ID：本地 `oauth-credentials.json` 中的 `oauth_client_id`
+- OAuth Client Secret：本地 `oauth-credentials.json` 中的 `oauth_client_secret`
+- 点击连接并跳转至 `https://mcp.<domain>/oauth/authorize`，输入 `admin_password` 完成授权。
 
 ---
 
-## 步骤 7：在 Gemini 中连接自定义 MCP
+## 场景 B：多台机器部署与互联（Multi-Machine Deployment & Interconnection）
 
-提示用户打开 Gemini 自定义连接器页面：
-- 地址：`https://gemini.google.com/customize/connectors`
-- 点击 **`+ Custom`**
-- 填写：
-  - Server URL：`https://mcp.<domain>/mcp`
-  - OAuth Client ID：本地 `oauth-credentials.json` 中的 `oauth_client_id`
-  - OAuth Client Secret：本地 `oauth-credentials.json` 中的 `oauth_client_secret`
-- 点击连接并跳转至 `https://mcp.<domain>/oauth/authorize`，输入 `admin_password` 完成授权。
+> 当用户有多台 Windows 机器（如台式机 `HOST-A`、笔记本 `HOST-B`），既希望各自接入 Gemini，又希望机器之间**直接高速互访 / 传文件 / 远程执行命令**（优先 IPv6 P2P，其次局域网 IPv4 / mDNS，可选 Cloudflare 兜底）时，按本节执行。
+
+### B.1 为每台机器完成场景 A
+
+在每一台目标机器上独立完成 **场景 A**，但注意区分标识：
+- 使用**不同的设备名**（`DEVICE_NAME`）、**不同的 Worker 名称**、**不同的子域名**（例如 `mcp-desktop.<domain>`、`mcp-laptop.<domain>`），确保 Gemini 可独立识别和调用每台设备。
+- 每台机器的本地服务仍保持仅监听 `127.0.0.1:8000`（不修改、不重启原 `cloudflared` 隧道）。
+
+### B.2 在每台机器安装 `lan-bridge` 依赖
+
+在每台机器的 `windows-mcp` Python 环境中安装 `zeroconf>=0.132.0`：
+
+```powershell
+& "$env:APPDATA\uv\tools\windows-mcp\Scripts\python.exe" -m pip install -r lan-bridge\requirements.txt
+```
+
+### B.3 配置跨机共享 `[server].auth_key`
+
+- **所有需要直连互联的机器必须在各自本地 `remote.toml` 中使用完全相同的 `[server].auth_key`**。
+- 执行方式：
+  1. 若已有主控机且其 `remote.toml` 中存在非空 `[server].auth_key`，在本地静默读取并写入对端机器的 `remote.toml`（同时确保对端对应 Worker 的 `UPSTREAM_AUTH_KEY` 与之一致）。
+  2. 若均为全新部署，仅用 CSPRNG 生成**一次**随机 `auth_key`，写入所有机器的 `remote.toml` 和对应 Worker Secret。
+  3. **严禁**在聊天回复、命令行回显或日志中打印明文 `auth_key`。
+
+### B.4 启动双栈伴生桥接（`[::]:8001`）
+
+在每台机器上启动 `lan-bridge`（默认双栈监听 `[::]:8001`，`IPV6_V6ONLY=0`，自动兼容 IPv4 与 IPv6；若系统不支持双栈则自动回退 `0.0.0.0`）：
+
+```powershell
+# 前台调试启动
+python lan-bridge\lan_mcp_bridge.py
+
+# 或双击 / 计划任务静默自启
+lan-bridge\start-lan-mcp.cmd
+wscript lan-bridge\start-lan-mcp-hidden.vbs
+```
+
+访问控制：
+- **IPv4**：仅允许 RFC 1918 私有局域网与回环地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`，自动解包 `::ffff:x.x.x.x`，公网 IPv4 返回 `403`）。
+- **IPv6**：允许 `::1/128`、`fc00::/7`、`fe80::/10` 及全球单播 `2000::/3`（严格受共享 Bearer Token 常量时间校验保护，无 Token / 错误 Token 返回 `401`）。
+
+### B.5 三级连接优先级与客户端用法
+
+`lan-bridge/lan_mcp_client.py` 自动按以下优先级选择通道：
+
+1. **Direct IPv6 P2P**：当**本机与对端**同时拥有全球单播 IPv6（`2000::/3`）时，优先直连 `http://[<peer-ipv6>]:8001/mcp`（mDNS TXT 记录 `ipv6` 自动携带，或通过 `--peer-ipv6` / `peers.json` 提供）。
+2. **LAN IPv4 / mDNS**：通过 `_mcp._tcp.local.` 在物理局域网内发现对端并连接 `http://<lan-ipv4>:8001/mcp`。
+3. **可选 Cloudflare HTTPS 兜底**：通过 `--cf-url`、环境变量 `CF_MCP_URL` 或可选本地 `peers.json` 指定对端公网 HTTPS URL（无需要时可不配置）。
+
+常用命令：
+
+```powershell
+# 发现对端（同时显示本地 LAN IPv4 与全球单播 IPv6）
+python lan-bridge\lan_mcp_client.py discover
+
+# 查看三级候选顺序（不发请求）
+python lan-bridge\lan_mcp_client.py resolve --peer LAPTOP-01
+
+# 校验鉴权（应返回 no_token=401, wrong_token=401, valid_token=200）
+python lan-bridge\lan_mcp_client.py probe-auth --peer LAPTOP-01
+
+# 读取健康状态与 IPv6/双栈信息
+python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01
+```
+
+### B.6 AI 必读注意事项（Gotchas）
+
+- **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；若主机有多块虚拟网卡（Hyper-V / VMware / TUN），可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡，必要时建议在代理规则中放行 `+.local`。
+- **Windows 防火墙**：**未经用户明确同意，严禁修改 Windows 防火墙规则**。注意在 `Public`（公用）Wi-Fi 网络配置下 ICMP ping 可能被拦截，但这不影响 TCP `8001` 与 mDNS 正常工作，请优先用 TCP / HTTP 探测判断连通性。
+- **大文件传输原则**：对于数百 MB 至数 GB 级文件，**严禁**将 Base64 塞进 MCP JSON-RPC / SSE 响应中。应通过 MCP 协同触发**临时流式 HTTP / IPv6 磁盘到磁盘直传**（发送端临时监听、白名单限定对端 IP，接收端用 `curl -6 --no-buffer` 落盘），完成后校验字节大小与 SHA-256 并立即清理临时发送端与测试文件。
+
+### B.7 双向验证清单（多机部署完成必检）
+
+1. **监听检查**：每台机器上 `8001` 处于监听状态（优先 `[::]:8001`），且原有 `127.0.0.1:8000` 与 `cloudflared` 未被重启或破坏。
+2. **双向鉴权检查**：从 A→B 及 B→A 分别执行 `lan_mcp_client.py probe-auth --peer <对端>`，确认：
+   - 无 Token → `401`
+   - 错误 Token → `401`
+   - 合法共享 Token → `200`（且 `valid_body_host` 与对端主机名一致）
+3. **双向 `/lan/health` 与 `/mcp` `initialize`**：确认返回值中 `dual_stack` 符合预期，且记录最终命中的 `tier`（`ipv6` / `lan_ipv4` / `cloudflare`）。
+4. **隐私复核**：确认未在对话中输出任何明文 `auth_key` / Token，未将 `remote.toml` / `oauth-credentials.json` / `peers.json` 提交至 Git。
 
 ---
 
 ## 故障排查速查
 
 - **502 / 无法连接上游**：检查本地 `127.0.0.1:<PORT>` 是否监听，查看 `remote.error.log` 和 `cloudflared` 状态。
-- **401 Unauthorized（上游）**：确认 Worker Secret `UPSTREAM_AUTH_KEY` 与 `remote.toml` 中的 `auth_key` 完全一致。
+- **401 Unauthorized（上游或桥接）**：确认 Worker Secret `UPSTREAM_AUTH_KEY` 与本机（及互联场景下所有机器）`remote.toml` 中的 `[server].auth_key` 完全一致。
+- **mDNS 发现不到对端**：确认未绑到虚拟网卡（用 `--lan-ip` / `LAN_MCP_IP` 指定物理网卡 IPv4），或改用 `--peer-ipv6` / `--peer-ip` 直接探测。
 - **OAuth 回调被拒**：检查 `worker.js` 中的 `ALLOWED_REDIRECT_HOSTS` 是否包含 Gemini 回调域名。
-
----
-
-## 可选扩展：局域网 MCP 桥接与 mDNS 自动发现
-
-若用户需要在同一局域网的多台设备之间直接互访（不经公网隧道），可按需启用 `lan-bridge/` 下的伴生桥接脚本（不影响现有 `127.0.0.1:8000` 服务）：
-
-1. 安装依赖：`pip install -r lan-bridge/requirements.txt`（需 `zeroconf`）。
-2. 启动桥接：运行 `lan-bridge/start-lan-mcp.cmd`（或静默启动 `lan-bridge/start-lan-mcp-hidden.vbs`）。默认监听 `8001` 端口，复用本地 `remote.toml` 的 `[server].auth_key` 做常量时间 Bearer 校验，并限制仅允许 RFC 1918 私有局域网与回环地址访问。
-3. 若主机运行了 Mihomo / Clash TUN（Fake-IP `198.18.0.0/15`）或存在多块虚拟网卡，可通过 `LAN_MCP_IP` / `--lan-ip` 或 `LAN_MCP_SUBNET` / `--subnet-prefix` 指定物理局域网网卡 IP。
