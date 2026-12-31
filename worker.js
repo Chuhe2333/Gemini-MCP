@@ -531,16 +531,21 @@ export default {
       return jsonResponse({ error: "unsupported_grant_type" }, 400);
     }
 
-    // Protected MCP routes: validate OAuth access token and proxy to Tunnel origin
+    // Protected MCP routes: accept UPSTREAM_AUTH_KEY (constant-time) or OAuth access token
     if (path === "/mcp" || path.startsWith("/mcp/")) {
       const auth = request.headers.get("authorization") || "";
       if (!auth.startsWith("Bearer ")) {
         return unauthorizedMcp(issuer, "Missing Bearer token");
       }
       const token = auth.slice(7);
-      const tokenData = await verifyPayload(env.SIGNING_SECRET, token);
-      if (!tokenData || tokenData.typ !== "at" || tokenData.cid !== env.OAUTH_CLIENT_ID) {
-        return unauthorizedMcp(issuer, "Invalid or expired access token");
+      const isUpstreamKey =
+        Boolean(env.UPSTREAM_AUTH_KEY) &&
+        (await timingSafeEqualStr(token, env.UPSTREAM_AUTH_KEY));
+      if (!isUpstreamKey) {
+        const tokenData = await verifyPayload(env.SIGNING_SECRET, token);
+        if (!tokenData || tokenData.typ !== "at" || tokenData.cid !== env.OAUTH_CLIENT_ID) {
+          return unauthorizedMcp(issuer, "Invalid or expired access token");
+        }
       }
 
       const headers = new Headers(request.headers);

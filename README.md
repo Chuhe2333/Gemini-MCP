@@ -80,6 +80,8 @@ python lan-bridge/lan_mcp_client.py discover
 python lan-bridge/lan_mcp_client.py health --peer LAPTOP-01
 ```
 
+- **Worker 双鉴权（Cloudflare 兜底）**：`worker.js` 在 `/mcp` 上同时支持 OAuth 2.1 Access Token 与常量时间校验 `UPSTREAM_AUTH_KEY`（`timingSafeEqualStr`），在 `remote.toml` 同级放入 `peers.json`（示例：`{"LAPTOP-01": {"cf_url": "https://mcp-peer.example.com/mcp"}}`）即可启用第 3 级公网 HTTPS 回退。
+- **MCP `stdio` 代理（无明文密钥配置）**：`lan-bridge/lan_mcp_stdio.py` 可直接在 Antigravity 等客户端的 `mcp_config.json` 中使用无 `-MCP` 后缀的简洁主机名（如 `DESKTOP-01` / `LAPTOP-01`），运行时自动从本地 `remote.toml` 与 `tls/` 读取密钥和证书指纹，并按三级优先级自动回退（详见 [`DEPLOY.md`](./DEPLOY.md)）。
 > **Mihomo / Clash Fake-IP 提示**：脚本会自动排除 `198.18.0.0/15` 等虚拟 TUN 网段；若本机存在多块虚拟网卡（如 Hyper-V / VMware），可通过 `--lan-ip <物理局域网IP>` 或 `--subnet-prefix <网段前缀>`（例如环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET`）指定物理网卡 IP，确保 mDNS 绑定到真实局域网接口。
 
 > **安全提示**：仓库内所有模板密钥字段均留空（`""`）。切勿将 `oauth-credentials.json`、`remote.toml`、`bridge.key`、`bridge.crt` 或任何真实密钥提交到公开仓库。

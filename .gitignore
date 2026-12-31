@@ -1,6 +1,7 @@
 # Local secrets and generated runtime configs (NEVER commit these!)
 oauth-credentials.json
 remote.toml
+peers.json
 wrangler.toml
 .env
 .env.*

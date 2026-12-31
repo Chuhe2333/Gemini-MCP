@@ -286,6 +286,39 @@ python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01
 python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01 --tls-pin 0000000000000000000000000000000000000000000000000000000000000000
 ```
 
+
+#### 可选：配置 `peers.json`（第 3 级 Cloudflare HTTPS 兜底）
+
+`worker.js` 在 `/mcp` 上已支持常量时间校验 `env.UPSTREAM_AUTH_KEY`（未命中时回落至既有 OAuth 2.1 Access Token 校验）。在 `remote.toml` 同级创建被 `.gitignore` 忽略的 `peers.json`：
+
+```json
+{
+  "LAPTOP-01": {
+    "cf_url": "https://mcp-peer.example.com/mcp"
+  }
+}
+```
+
+#### 可选：接入 Antigravity 等 MCP 客户端（`lan_mcp_stdio.py`，无明文密钥）
+
+使用 `lan-bridge/lan_mcp_stdio.py` 作为 `stdio` 代理，避免在客户端配置里写入明文 Token，并推荐使用无 `-MCP` 后缀的简洁主机名：
+
+```json
+{
+  "mcpServers": {
+    "DESKTOP-01": {
+      "command": "python",
+      "args": ["C:\\path\\to\\lan_mcp_stdio.py", "--config", "C:\\path\\to\\remote.toml", "--local"]
+    },
+    "LAPTOP-01": {
+      "command": "python",
+      "args": ["C:\\path\\to\\lan_mcp_stdio.py", "--config", "C:\\path\\to\\remote.toml", "--peer", "LAPTOP-01"]
+    }
+  }
+}
+```
+
+> 若客户端支持全局规则或技能（例如 Antigravity 的 `~/.gemini/GEMINI.md` 或 `~/.gemini/config/skills/<HOST>/SKILL.md`），可添加简短路由说明将 `@DESKTOP-01` / `@LAPTOP-01` 明确指向对应 MCP 服务器名。
 ### B.7 AI 必读注意事项（Gotchas）
 
 - **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；若使用 Cloudflare Mesh / `100.96.0.0/12` 等网段，需在 TUN 配置中将其加入 `route-exclude-address`。主机有多块虚拟网卡时，可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡。
