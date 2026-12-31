@@ -166,6 +166,8 @@ class ControlNotifier:
 _glow_lock = threading.Lock()
 _glow_active_calls = 0
 _glow_generation = 0
+_gui_active_calls = 0
+_gui_generation = 0
 _GLOW_HOLD_AFTER_SECONDS = 10.0
 _wake_lock = threading.Lock()
 _last_wake_broadcast = 0.0
@@ -237,6 +239,39 @@ async def _glow_release_after(gen: int, remaining: float) -> None:
     if remaining > 0:
         await asyncio.sleep(remaining)
     await asyncio.to_thread(_glow_hide_if_idle_sync, gen)
+
+
+def _gui_idle_release_sync(controller: Any, gui_gen: int, expected_ctrl_gen: int | None) -> None:
+    """Release AI desktop ownership back to ready after 10s of GUI inactivity."""
+    try:
+        with _glow_lock:
+            if _gui_active_calls > 0 or _gui_generation != gui_gen:
+                return
+        status = controller.status()
+        if status.get("state") != "ai":
+            return
+        if expected_ctrl_gen is not None and status.get("generation") != expected_ctrl_gen:
+            return
+        release = getattr(controller, "release", None)
+        if callable(release):
+            release()
+    except Exception:
+        logger.debug("Could not auto-release idle GUI control", exc_info=True)
+
+
+async def _gui_idle_release_after(
+    controller: Any,
+    gui_gen: int,
+    expected_ctrl_gen: int | None,
+    glow_gen: int | None,
+    remaining: float,
+) -> None:
+    """Single shared 10s timer for GUI auto-release and pure blue mcp_glow (no stacking)."""
+    if remaining > 0:
+        await asyncio.sleep(remaining)
+    await asyncio.to_thread(_gui_idle_release_sync, controller, gui_gen, expected_ctrl_gen)
+    if glow_gen is not None:
+        await asyncio.to_thread(_glow_hide_if_idle_sync, glow_gen)
 
 
 class ControlToolGate(Middleware):
@@ -391,7 +426,10 @@ class ControlToolGate(Middleware):
             # shared ownership generation used by subsequent calls.
             request_closed = threading.Event()
             request_marker = current_request_closed.set(request_closed)
+            global _gui_active_calls, _gui_generation
             with _glow_lock:
+                _gui_active_calls += 1
+                _gui_generation += 1
                 _glow_active_calls += 1
                 _glow_generation += 1
                 _gui_glow_show = _glow_active_calls == 1
@@ -433,12 +471,32 @@ class ControlToolGate(Middleware):
                 current_steps.reset(steps_token)
                 current_token.reset(context_token)
                 self.controller.end_call(token)
+                _ctrl_gen = None
+                try:
+                    _st = self.controller.status()
+                    if _st.get("state") == "ai":
+                        _ctrl_gen = _st.get("generation")
+                except Exception:
+                    pass
                 with _glow_lock:
+                    _gui_active_calls = max(0, _gui_active_calls - 1)
+                    _gui_generation += 1
+                    _my_gui_gen = _gui_generation
+                    _gui_should_auto_release = _gui_active_calls == 0
                     _glow_active_calls = max(0, _glow_active_calls - 1)
                     _glow_generation += 1
-                    _gui_gen = _glow_generation
-                    _gui_should_release = _glow_active_calls == 0
-                if _gui_should_release:
-                    asyncio.create_task(_glow_release_after(_gui_gen, _GLOW_HOLD_AFTER_SECONDS))
+                    _my_glow_gen = _glow_generation if _glow_active_calls == 0 else None
+                if _gui_should_auto_release:
+                    asyncio.create_task(
+                        _gui_idle_release_after(
+                            self.controller,
+                            _my_gui_gen,
+                            _ctrl_gen,
+                            _my_glow_gen,
+                            _GLOW_HOLD_AFTER_SECONDS,
+                        )
+                    )
+                elif _my_glow_gen is not None:
+                    asyncio.create_task(_glow_release_after(_my_glow_gen, _GLOW_HOLD_AFTER_SECONDS))
         finally:
             self._call_lock.release()

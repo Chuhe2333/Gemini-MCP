@@ -371,7 +371,7 @@ description: 目标主机 <HOST> — 将桌面、文件、PowerShell、进程等
 
 > **内置去风险版 `windows-mcp/`**：本仓库 `./windows-mcp/` 目录已包含加固版 `Windows-MCP`（默认 `ANONYMIZED_TELEMETRY=false`、`POSTHOG_API_KEY=""`，无内置第三方 Key）。部署时可直接执行 `uv tool install --force ./windows-mcp`，并在 `start-remote.cmd` 中追加 `set ANONYMIZED_TELEMETRY=false`；若重装后 `lan_mcp_bridge.py` 缺少 `zeroconf`，再执行 `uv pip install --python <工具环境python.exe> "zeroconf>=0.132.0"`。
 
-> **`[control]` 与 `70dffe9` 增强特性**：内置版已包含解耦纯蓝呼吸光提示 `mcp_glow`（跳过 `ControlStatus`，不弹横幅/不跟光标环，GUI 与非 GUI 调用结束后统一暂留 **10 秒**，不延长控制权占用）、异步唤醒屏幕（`SetThreadExecutionState` + 2 秒节流 `SendMessageTimeoutW(..., SC_MONITORPOWER, -1)`，不模拟 `mouse_event`，锁屏下无法绕过系统锁屏）、以及 Precision Touchpad `0x0D/0x05` `RIM_TYPEHID` 一碰即断和 `hDevice == 0` 相对位移非注入校验。`remote.toml` 推荐保留：
+> **`[control]` 与 `70dffe9` 增强特性**：内置版已包含解耦纯蓝呼吸光提示 `mcp_glow`（跳过 `ControlStatus`，不弹横幅/不跟光标环，GUI 调用结束后闲置 **10 秒**自动 `release()` 回 `ready` 收起横幅/光标环并恢复本机键鼠，且与 `mcp_glow` 共用同一个 **10 秒**截止点不叠加；非 GUI 工具独立显示纯蓝边缘光 **10 秒**不干涉 GUI 状态）、异步唤醒屏幕（`SetThreadExecutionState` + 2 秒节流 `SendMessageTimeoutW(..., SC_MONITORPOWER, -1)`，不模拟 `mouse_event`；Windows 锁屏属于安全桌面 Winlogon desktop，息屏时可点亮屏幕显示锁屏界面，但光提示需解锁后可见且无法绕过系统锁屏）、以及 Precision Touchpad `0x0D/0x05` `RIM_TYPEHID` 一碰即断和 `hDevice == 0` 相对位移非注入校验。`remote.toml` 推荐保留：
 > ```toml
 > [control]
 > enabled = true

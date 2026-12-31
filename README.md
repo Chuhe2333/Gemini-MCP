@@ -48,8 +48,8 @@
 在去风险加固版 `windows-mcp`（`de-risk-hardening`）基础上，已合入以下桌面控制与提示增强（commit `70dffe9`）：
 
 - **独立四周纯蓝呼吸光提示（`mcp_glow`）**：与 GUI 控制状态解耦。调用 `PowerShell`、`Screenshot` 等非 GUI MCP 工具时（跳过 `ControlStatus`），即使当前处于 `user` 态也会独立显示纯蓝呼吸边缘光，不弹出控制横幅、不跟随 AI 光标环，也不干扰 GUI 层的 `USER_CONTROL` 避让。
-- **10 秒暂留**：GUI 与非 GUI MCP 调用结束后统一重新计时 **10 秒**；只有距离最后一次操作结束满 10 秒且没有进行中的调用时才收起纯蓝光提示，不延长 GUI 控制权占用（`state` 仍按原逻辑释放回 `ready`）。
-- **自动唤醒屏幕**：任意 MCP 工具调用入口（跳过 `ControlStatus`）异步调用 `SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` 保持唤醒，并按 2 秒节流通过 `SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, -1, SMTO_ABORTIFHUNG, 500, ...)` 点亮已息屏显示器；不模拟 `mouse_event`，避免光标漂移或误触发 `USER_CONTROL`。锁屏状态下仅点亮屏幕，无法绕过系统锁屏。
+- **10 秒空闲自动释放（不叠加）**：GUI 调用结束后闲置 **10 秒**自动 `release()` 回 `ready`（收起横幅和光标环、恢复本机键鼠），并与 `mcp_glow` 共用同一个 **10 秒**截止点不叠加。非 GUI 工具仍独立显示纯蓝边缘光 **10 秒**，不干涉 GUI 状态或顺延已排队的 GUI 自动释放。
+- **自动唤醒屏幕**：任意 MCP 工具调用入口（跳过 `ControlStatus`）异步调用 `SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` 保持唤醒，并按 2 秒节流通过 `SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, -1, SMTO_ABORTIFHUNG, 500, ...)` 点亮已息屏显示器；不模拟 `mouse_event`，避免光标漂移或误触发 `USER_CONTROL`。Windows 锁屏属于安全桌面（Winlogon desktop），息屏时可点亮屏幕显示锁屏界面，但光提示需解锁后可见，且无法绕过系统锁屏。
 - **精密触摸板（PTP）一碰即断与 `hDevice == 0` 兼容**：
   - 新增 `WM_INPUT` Touch Pad（`UsagePage=0x0D, Usage=0x05`，`RIM_TYPEHID`）监听，AI 控制态（`state="ai"`）下收到任意非空触摸板报告立即切回 `user` 打断，无需等待位移累计；
   - 放行 `hDevice == 0` 的相对鼠标位移，但仅在其紧随非注入 `WH_MOUSE_LL` 移动（`<= 0.1s`）时才计入打断距离，既兼容 Precision Touchpad 又防止 AI 自身 `SendInput` 误触。
