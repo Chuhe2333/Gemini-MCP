@@ -371,6 +371,16 @@ description: 目标主机 <HOST> — 将桌面、文件、PowerShell、进程等
 
 > **内置去风险版 `windows-mcp/`**：本仓库 `./windows-mcp/` 目录已包含加固版 `Windows-MCP`（默认 `ANONYMIZED_TELEMETRY=false`、`POSTHOG_API_KEY=""`，无内置第三方 Key）。部署时可直接执行 `uv tool install --force ./windows-mcp`，并在 `start-remote.cmd` 中追加 `set ANONYMIZED_TELEMETRY=false`；若重装后 `lan_mcp_bridge.py` 缺少 `zeroconf`，再执行 `uv pip install --python <工具环境python.exe> "zeroconf>=0.132.0"`。
 
+> **`[control]` 与 `70dffe9` 增强特性**：内置版已包含解耦纯蓝呼吸光提示 `mcp_glow`（跳过 `ControlStatus`，不弹横幅/不跟光标环，GUI 与非 GUI 调用结束后统一暂留 **10 秒**，不延长控制权占用）、异步唤醒屏幕（`SetThreadExecutionState` + 2 秒节流 `SendMessageTimeoutW(..., SC_MONITORPOWER, -1)`，不模拟 `mouse_event`，锁屏下无法绕过系统锁屏）、以及 Precision Touchpad `0x0D/0x05` `RIM_TYPEHID` 一碰即断和 `hDevice == 0` 相对位移非注入校验。`remote.toml` 推荐保留：
+> ```toml
+> [control]
+> enabled = true
+> policy = "relaxed"
+> consent_countdown_seconds = 0
+> idle_timeout_seconds = 1.0
+> ```
+> 并保留 `Ctrl+Alt+Shift+Backspace` 紧急退出热键。
+
 ### B.7 AI 必读注意事项（Gotchas）
 
 - **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；若使用 Cloudflare Mesh / `100.96.0.0/12` 等网段，需在 TUN 配置中将其加入 `route-exclude-address`。主机有多块虚拟网卡时，可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡。

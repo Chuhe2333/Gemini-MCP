@@ -43,6 +43,18 @@ Please read DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and help 
 | `fix-port-8000.cmd` / `fix-port-8000.ps1` | Cleans up stale processes occupying port 8000 and restarts `Gemini-MCP` |
 | `lan-bridge/` | Optional LAN / IPv6 P2P MCP bridge (with TLS + cert pinning), mDNS client, launchers, and `requirements.txt` |
 
+## Bundled `windows-mcp/` Control & Visual Feedback Enhancements
+
+Building on the de-risked `windows-mcp` (`de-risk-hardening`), the following desktop control and visual indicator improvements are included (commit `70dffe9`):
+
+- **Decoupled Edge Glow Indicator (`mcp_glow`)**: Independent from GUI ownership state. Non-GUI MCP tool calls such as `PowerShell` or `Screenshot` (skipping `ControlStatus`) display a pure blue breathing edge glow even when the desktop is in `user` state, with no control banner, no AI cursor ring, and no interference with GUI `USER_CONTROL` yielding.
+- **10-Second Hold After Calls**: Both GUI and non-GUI MCP tool calls reset a shared **10-second** timer on completion; the edge glow hides only after 10 seconds with no active calls, without extending GUI ownership (`state` still releases back to `ready` normally).
+- **Automatic Display Wake**: Every MCP tool entry (skipping `ControlStatus`) asynchronously calls `SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` and sends a 2-second-throttled `SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, -1, SMTO_ABORTIFHUNG, 500, ...)` to wake a sleeping monitor. It never simulates `mouse_event`, avoiding cursor drift or false `USER_CONTROL` triggers (on a locked workstation it only wakes the screen and cannot bypass the lock screen).
+- **Precision Touchpad (PTP) Instant Takeover & `hDevice == 0` Support**:
+  - Registers `WM_INPUT` Touch Pad (`UsagePage=0x0D, Usage=0x05`, `RIM_TYPEHID`); any non-empty touchpad report while in `state="ai"` immediately switches back to `user` without waiting for distance accumulation.
+  - Allows relative mouse motion with `hDevice == 0`, counting it only when backed by a recent non-injected `WH_MOUSE_LL` move (`<= 0.1s`) so PTP input works without AI `SendInput` triggering itself.
+- **Recommended `[control]` Config**: Keep `enabled = true`, `policy = "relaxed"`, `consent_countdown_seconds = 0`, and `idle_timeout_seconds = 1.0` in `remote.toml`, with `Ctrl+Alt+Shift+Backspace` retained as the emergency exit chord.
+
 ## Generate Secrets Manually
 
 ```powershell
