@@ -59,6 +59,7 @@ python3 generate-secrets.py --domain "mcp.yourdomain.com" --port 8000
 - **三级连接优先级**：`lan_mcp_client.py` 按 **IPv6 P2P 直连**（双方均具备 `2000::/3` 全球单播 IPv6 时）→ **LAN IPv4 / mDNS**（`_mcp._tcp.local.`）→ **可选 Cloudflare HTTPS 兜底**（通过 `--cf-url` / `CF_MCP_URL` / 可选 `peers.json` 指定）自动回退；`/lan/health` 返回本机 `global_ipv6` 与 `dual_stack` 状态。
 - **大文件传输建议**：对于数 GB 级的大文件，建议通过 **MCP 协同触发局域网流式 HTTP 磁盘到磁盘直传**（而非将文件编码为 base64 塞入 MCP JSON-RPC 响应），传输完成后再核对字节大小与 SHA-256。
 - **实测参考**：千兆局域网环境下（有线主机 → Wi-Fi 客户端，4 MiB 分块流式传输）传输 **9.11 GB (8.49 GiB)** ISO 耗时 **84.7 s**，平均速度 **107.6 MB/s (102.6 MiB/s / ~861 Mbps)**，字节大小与 SHA-256 完全一致。
+- **IPv6 P2P 实测参考**：直连 IPv6 P2P 流式传输（有线主机 → Wi-Fi 客户端，`curl -6`）传输 **64 MiB (67.1 MB)** 测试文件耗时 **0.75 s**，平均速度 **89.2 MB/s (85.1 MiB/s / ~713.5 Mbps)**，字节大小与 SHA-256 完全一致；经 `tier: "ipv6"` 发起的 MCP 远程工具调用（如启动本地应用）同样可用。
 - **安装依赖**：
 
 ```powershell

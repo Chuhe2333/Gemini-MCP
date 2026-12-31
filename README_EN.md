@@ -59,6 +59,7 @@ For direct peer-to-peer MCP access across devices on the same LAN, run the optio
 - **3-Tier Connection Priority**: `lan_mcp_client.py` falls back across **IPv6 P2P** (when both peers have `2000::/3` global unicast IPv6) → **LAN IPv4 / mDNS** (`_mcp._tcp.local.`) → **optional Cloudflare HTTPS** (via `--cf-url`, `CF_MCP_URL`, or an optional local `peers.json`); `/lan/health` reports `global_ipv6` and `dual_stack`.
 - **Large File Transfer**: For multi-GB files, prefer **MCP-coordinated streaming HTTP disk-to-disk transfer** rather than passing base64/JSON-RPC payloads through MCP tool responses, then verify exact byte size and SHA-256.
 - **Real-World LAN Benchmark**: Transferring a **9.11 GB (8.49 GiB)** ISO over a gigabit LAN (wired host → Wi-Fi client, 4 MiB chunks) completed in **84.7 s** at **107.6 MB/s (102.6 MiB/s / ~861 Mbps)** with exact byte-size and SHA-256 match.
+- **IPv6 P2P Streaming Benchmark**: Pulling a **64 MiB (67.1 MB)** test file directly over IPv6 P2P (wired host → Wi-Fi client, `curl -6`) completed in **0.75 s** at **89.2 MB/s (85.1 MiB/s / ~713.5 Mbps)** with exact byte-size and SHA-256 match; remote MCP tool calls (such as launching a desktop app) work identically over `tier: "ipv6"`.
 - **Install Dependency**:
 
 ```powershell
