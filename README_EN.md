@@ -1,7 +1,7 @@
-<h1 align="center"><img src="./assets/icon.svg" alt="Windows" width="28" height="28" align="absmiddle">&nbsp;Gemini MCP</h1>
+<h1 align="center"><img src="./assets/icon.svg" alt="Windows" width="28" height="28" align="absmiddle">&nbsp;Win-MCP-Bridge</h1>
 <p align="center"><a href="./README.md">简体中文</a> | <a href="./README_EN.md">English</a></p>
 
-Securely expose your local Windows MCP (`windows-mcp`) over public HTTPS via **Cloudflare Tunnel + Cloudflare Worker (OAuth 2.1 proxy)** and connect it to Google Gemini as a custom connector.
+Securely expose your local Windows MCP (`windows-mcp`) over public HTTPS via **Cloudflare Tunnel + Cloudflare Worker (OAuth 2.1 proxy)** and connect it to MCP clients such as Google Gemini, Claude, or Codex as a custom connector.
 
 ## One-Click Deployment (Just Paste the Repo URL to Your AI)
 
@@ -10,7 +10,7 @@ Simply connect **Cloudflare MCP (Cloudflare Api)** in your AI assistant (Gemini 
 You can copy and send this prompt directly:
 
 ```text
-Please read DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and help me deploy Gemini MCP
+Please read DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and help me deploy Win-MCP-Bridge
 ```
 
 > Or simply paste `https://github.com/Chuhe2333/Win-MCP-Bridge` and ask your AI to "deploy this project for me."

@@ -1,7 +1,7 @@
-<h1 align="center"><img src="./assets/icon.svg" alt="Windows" width="28" height="28" align="absmiddle">&nbsp;Gemini MCP</h1>
+<h1 align="center"><img src="./assets/icon.svg" alt="Windows" width="28" height="28" align="absmiddle">&nbsp;Win-MCP-Bridge</h1>
 <p align="center"><a href="./README.md">简体中文</a> | <a href="./README_EN.md">English</a></p>
 
-通过 **Cloudflare Tunnel + Cloudflare Worker（OAuth 2.1 代理）**，安全地将本地 Windows MCP（`windows-mcp`）暴露到公网 HTTPS，并接入 Google Gemini 自定义连接器。
+通过 **Cloudflare Tunnel + Cloudflare Worker（OAuth 2.1 代理）**，安全地将本地 Windows MCP（`windows-mcp`）暴露到公网 HTTPS，并接入 Google Gemini / Claude / Codex 等支持自定义连接器的 MCP 客户端。
 
 ## 一键部署（把项目链接直接扔给 AI）
 
@@ -10,7 +10,7 @@
 可直接复制发送这一句：
 
 ```text
-请读取 https://github.com/Chuhe2333/Win-MCP-Bridge 的 DEPLOY.md 并帮我部署 Gemini MCP
+请读取 https://github.com/Chuhe2333/Win-MCP-Bridge 的 DEPLOY.md 并帮我部署 Win-MCP-Bridge
 ```
 
 > 也可以只丢链接 `https://github.com/Chuhe2333/Win-MCP-Bridge`，告诉 AI「帮我部署这个项目」。

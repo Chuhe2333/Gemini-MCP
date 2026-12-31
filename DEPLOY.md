@@ -1,4 +1,4 @@
-# Gemini MCP — AI 自动部署执行文档（DEPLOY.md）
+# Win-MCP-Bridge — AI 自动部署执行文档（DEPLOY.md）
 
 > 本文档专为 AI 助手（Gemini / Claude / Codex 等）编写。**当用户直接把本项目链接 `https://github.com/Chuhe2333/Win-MCP-Bridge` 发给你并要求部署时**，请先判断用户属于 **场景 A（单台机器部署）** 还是 **场景 B（多台机器部署与互联）**，然后按对应流程执行。
 
@@ -71,7 +71,7 @@ uv --version; cloudflared --version; python --version
    - 使用哪个**主域名**？
    - 使用哪个**子域名**？（推荐默认：`mcp.<domain>`）
    - 本地 MCP 服务端口？（默认：`8000`）
-   - 授权页面显示的设备名称？（可选，默认：`Gemini MCP`）
+   - 授权页面显示的设备名称？（可选，默认：`Win-MCP-Bridge`）
 
 在用户确认之前，不要创建 DNS、Tunnel 或 Worker。
 
