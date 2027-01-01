@@ -238,7 +238,11 @@ def _build_layers(
                     beat()
         point = wintypes.POINT()
         if not _user32.GetCursorPos(ctypes.byref(point)):
-            raise RuntimeError("cannot locate cursor for AI control indicator")
+            # During idle, locked, or disconnected RDP sessions GetCursorPos can return FALSE.
+            # Fall back to the center of the first display rect so self.error does not latch.
+            left, top, right, bottom = rects[0]
+            point.x = (left + right) // 2
+            point.y = (top + bottom) // 2
         ring = _Layer(
             point.x - _CURSOR_SIZE // 2,
             point.y - _CURSOR_SIZE // 2,
