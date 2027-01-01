@@ -38,7 +38,7 @@ Please read DEPLOY.md from https://github.com/Chuhe2333/Win-MCP-Bridge and help 
 | `oauth-credentials.example.json` | OAuth credentials template (secret fields are kept strictly empty `""`; the real `oauth-credentials.json` is gitignored) |
 | `remote.example.toml` | Local MCP service config template (secret fields are kept strictly empty `""`; the real `remote.toml` is gitignored) |
 | `wrangler.toml.example` | Cloudflare Wrangler deployment config template |
-| `serve_named.py` | Wrapper for `windows-mcp` that injects the hostname and icon URL |
+| `serve_named.py` | Wrapper for `windows-mcp` that injects hostname, icon URL, and native `PeerListTools` / `PeerCall` |
 | `start-remote.cmd` | Launches the local MCP HTTP server |
 | `fix-port-8000.cmd` / `fix-port-8000.ps1` | Cleans up stale processes occupying port 8000 and restarts `Gemini-MCP` |
 | `lan-bridge/` | Optional LAN / IPv6 P2P MCP bridge (with TLS + cert pinning), mDNS client, launchers, and `requirements.txt` |
@@ -53,6 +53,7 @@ Building on the de-risked `windows-mcp` (`de-risk-hardening`), the following des
 - **Precision Touchpad (PTP) Instant Takeover & `hDevice == 0` Support**:
   - Registers `WM_INPUT` Touch Pad (`UsagePage=0x0D, Usage=0x05`, `RIM_TYPEHID`); any non-empty touchpad report while in `state="ai"` immediately switches back to `user` without waiting for distance accumulation.
   - Allows relative mouse motion with `hDevice == 0`, counting it only when backed by a recent non-injected `WH_MOUSE_LL` move (`<= 0.1s`) so PTP input works without AI `SendInput` triggering itself.
+- **`GetCursorPos` Fallback**: When `GetCursorPos` returns `FALSE` during idle, locked, or disconnected RDP sessions, `control_overlay.py` falls back to the center of `rects[0]` instead of permanently latching `self.error` / `AI control indicator failed`.
 - **Recommended `[control]` Config**: Keep `enabled = true`, `policy = "relaxed"`, `consent_countdown_seconds = 0`, and `idle_timeout_seconds = 1.0` in `remote.toml`, with `Ctrl+Alt+Shift+Backspace` retained as the emergency exit chord.
 
 ## Generate Secrets Manually
@@ -98,6 +99,7 @@ python lan-bridge/lan_mcp_client.py health --peer LAPTOP-01
 - **Logon Autostart Task (Key Gotcha)**: Register a dedicated logon-triggered scheduled task for `lan_mcp_bridge.py` (e.g., `<HOST>-LAN-MCP` invoking `wscript.exe //B //NoLogo "<install-dir>\start-lan-mcp-hidden.vbs"`) with **`-RunLevel Highest`**. Without elevation, log redirection inside `C:\Program Files\` can fail silently (`LastTaskResult=0` while no process starts). See [`DEPLOY.md`](./DEPLOY.md) for the exact command and verification steps.
 - **Optional `peers.json` (DDNS IPv6 & Cloudflare Fallback)**: `worker.js` accepts either a valid OAuth 2.1 access token or a constant-time match of `UPSTREAM_AUTH_KEY` (`timingSafeEqualStr`) on `/mcp`. Copy [`peers.json.example`](./peers.json.example) to a gitignored `peers.json` next to `remote.toml` to bind optional `"ipv6_host": "ipv6.your-host.example.com"` (for Tier 1 `ipv6` fallback) and `"cf_url"` (for 3rd-tier HTTPS fallback). See [`lan-bridge/host-rule.example.md`](./lan-bridge/host-rule.example.md) for a per-host rule template (keep each machine bound to its own domain locally; never commit real domains).
 - **MCP `stdio` Proxy & `@<HOST>` Plugin (Zero Secrets)**: `lan-bridge/lan_mcp_stdio.py` lets Antigravity use clean `<HOST>` names without `-MCP` suffixes in `mcp_config.json` (hot-reloaded, e.g., `DESKTOP-01` / `LAPTOP-01`), reading `auth_key` and the pinned SHA-256 fingerprint at runtime across all 3 tiers. Pairing it with `%USERPROFILE%\.gemini\config\plugins\<HOST>\` (`plugin.json`, `./assets/icon.svg`, and `rules\<HOST>.md`) shows the host with a Windows icon in `@` without polluting `/` (see [`DEPLOY.md`](./DEPLOY.md)).
+- **Native Cross-Host RPC (`PeerListTools` / `PeerCall`)**: `serve_named.py` exposes `PeerListTools(peer)` and `PeerCall(peer, tool, args)` reusing `lan_mcp_stdio.McpStdioProxy` (3-tier pinned-TLS fallback: IPv6 DDNS `:8001` → IPv4 LAN/mDNS `:8001` → Cloudflare HTTPS `/mcp`), with self-call and recursion guards, image/base64 payload summaries, 20,000-character text truncation, bearer/token redaction, and a `control_policy.requires_control` exemption so cross-host calls keep working when locked or RDP-disconnected.
 > **Mihomo / Clash Fake-IP Tip**: Auto-detection excludes `198.18.0.0/15` virtual TUN addresses. If your host has multiple virtual adapters (e.g., Hyper-V or VMware), pass `--lan-ip <physical-lan-ip>` or `--subnet-prefix <prefix>` (or set `LAN_MCP_IP` / `LAN_MCP_SUBNET`) so mDNS binds to your physical LAN interface.
 
 > **Security Notice**: All secret fields in repository templates are left empty (`""`). Never commit `oauth-credentials.json`, `remote.toml`, `bridge.key`, `bridge.crt`, or any real secrets to a public repository.

@@ -38,7 +38,7 @@
 | `oauth-credentials.example.json` | OAuth 凭据模板（密钥字段严格留空 `""`，真实文件 `oauth-credentials.json` 不入库） |
 | `remote.example.toml` | 本地 MCP 服务配置模板（密钥字段严格留空 `""`，真实文件 `remote.toml` 不入库） |
 | `wrangler.toml.example` | Cloudflare Wrangler 部署配置模板 |
-| `serve_named.py` | 包装 `windows-mcp`，注入主机名与图标 URL |
+| `serve_named.py` | 包装 `windows-mcp`，注入主机名、图标 URL 与跨主机 `PeerListTools` / `PeerCall` |
 | `start-remote.cmd` | 启动本地 MCP HTTP 服务 |
 | `fix-port-8000.cmd` / `fix-port-8000.ps1` | 清理占用 8000 端口的旧进程并重启 `Gemini-MCP` |
 | `lan-bridge/` | 可选局域网 / IPv6 P2P MCP 桥接（支持 TLS + 指纹固定）与 mDNS 自动发现脚本及依赖 |
@@ -53,6 +53,7 @@
 - **精密触摸板（PTP）一碰即断与 `hDevice == 0` 兼容**：
   - 新增 `WM_INPUT` Touch Pad（`UsagePage=0x0D, Usage=0x05`，`RIM_TYPEHID`）监听，AI 控制态（`state="ai"`）下收到任意非空触摸板报告立即切回 `user` 打断，无需等待位移累计；
   - 放行 `hDevice == 0` 的相对鼠标位移，但仅在其紧随非注入 `WH_MOUSE_LL` 移动（`<= 0.1s`）时才计入打断距离，既兼容 Precision Touchpad 又防止 AI 自身 `SendInput` 误触。
+- **`GetCursorPos` 失败回退**：在锁屏或 RDP 断开导致 `GetCursorPos` 返回 `FALSE` 时，`control_overlay.py` 自动回退至首屏（`rects[0]`）中心点，避免 `self.error` / `AI control indicator failed` 永久锁死。
 - **推荐 `[control]` 配置**：在 `remote.toml` 中保留 `enabled = true`、`policy = "relaxed"`、`consent_countdown_seconds = 0`、`idle_timeout_seconds = 1.0`，并保留 `Ctrl+Alt+Shift+Backspace` 紧急退出热键。
 
 ## 手动生成密钥
@@ -98,6 +99,7 @@ python lan-bridge/lan_mcp_client.py health --peer LAPTOP-01
 - **登录自启计划任务（关键坑位）**：`lan_mcp_bridge.py` 需独立注册登录触发计划任务（如 `<HOST>-LAN-MCP`，调用 `wscript.exe //B //NoLogo "<install-dir>\start-lan-mcp-hidden.vbs"`），且**必须设置 `-RunLevel Highest`**——否则在 `C:\Program Files\` 下重定向日志时可能静默失败（`LastTaskResult=0` 但进程未拉起）。验证步骤与完整命令见 [`DEPLOY.md`](./DEPLOY.md)。
 - **可选 `peers.json`（DDNS IPv6 与 Cloudflare 兜底）**：`worker.js` 在 `/mcp` 上同时支持 OAuth 2.1 Access Token 与常量时间校验 `UPSTREAM_AUTH_KEY`（`timingSafeEqualStr`）。参考 [`peers.json.example`](./peers.json.example) 在 `remote.toml` 同级创建被 `.gitignore` 忽略的 `peers.json`，可按主机名绑定可选 `"ipv6_host": "ipv6.your-host.example.com"`（用于 Tier 1 `ipv6` 回退）与 `"cf_url"`（用于第 3 级公网 HTTPS 回退）。规则模板见 [`lan-bridge/host-rule.example.md`](./lan-bridge/host-rule.example.md)，遵循「本机绑定本机的」原则，真实域名仅保存于本机、切勿入库。
 - **MCP `stdio` 代理与 `@<HOST>` 插件（无明文密钥配置）**：`lan-bridge/lan_mcp_stdio.py` 可在 Antigravity 的 `mcp_config.json` 中直接使用无 `-MCP` 后缀的 `<HOST>`（热加载，如 `DESKTOP-01` / `LAPTOP-01`），运行时读取本地 `remote.toml` 与 `tls/` 并自动三级回退；配合 `%USERPROFILE%\.gemini\config\plugins\<HOST>\`（`plugin.json` + 复用 `./assets/icon.svg` + `rules\<HOST>.md`）可在 `@` 菜单显示带 Windows 图标的主机入口且不污染 `/` 菜单（详见 [`DEPLOY.md`](./DEPLOY.md)）。
+- **原生跨主机 RPC（`PeerListTools` / `PeerCall`）**：`serve_named.py` 内置 `PeerListTools(peer)` 与 `PeerCall(peer, tool, args)`，直接复用 `lan_mcp_stdio.McpStdioProxy`（三级 pinned-TLS 回退：IPv6 DDNS `:8001` → IPv4 LAN/mDNS `:8001` → Cloudflare HTTPS `/mcp`），内置自调用与递归拦截、图片/base64 摘要化、20,000 字符截断、Bearer/Token 脱敏，并对 `control_policy.requires_control` 免检（锁屏或 RDP 断开时仍可跨主机调用）。
 > **Mihomo / Clash Fake-IP 提示**：脚本会自动排除 `198.18.0.0/15` 等虚拟 TUN 网段；若本机存在多块虚拟网卡（如 Hyper-V / VMware），可通过 `--lan-ip <物理局域网IP>` 或 `--subnet-prefix <网段前缀>`（例如环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET`）指定物理网卡 IP，确保 mDNS 绑定到真实局域网接口。
 
 > **安全提示**：仓库内所有模板密钥字段均留空（`""`）。切勿将 `oauth-credentials.json`、`remote.toml`、`bridge.key`、`bridge.crt` 或任何真实密钥提交到公开仓库。
