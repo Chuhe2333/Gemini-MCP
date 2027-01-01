@@ -72,7 +72,7 @@ python3 generate-secrets.py --domain "mcp.yourdomain.com" --port 8000
 - **复用密钥**：自动读取本地 `remote.toml` 中的 `[server].auth_key`，使用常量时间（`hmac.compare_digest`）校验 `Authorization: Bearer <token>`；密钥缺失或为空时直接报错退出。
 - **双栈监听与白名单**：默认双栈监听 `[::]:8001`（`IPV6_V6ONLY=0`，失败时自动回退至 `0.0.0.0`）并转发至 `127.0.0.1:8000`。IPv4 允许 RFC 1918 私有局域网、回环及可选 Cloudflare Mesh / CGNAT 网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`、`100.96.0.0/12`，自动解包 `::ffff:x.x.x.x`，公网 IPv4 返回 `403`）；IPv6 允许 `::1/128`、`fc00::/7`、`fe80::/10` 及全球单播 `2000::/3`（严格受 TLS 与共享 Bearer Token 常量时间校验保护）。
 - **可选原生 TLS + 共享自签名证书指纹固定**：在 `lan-bridge/tls/`（或 `remote.toml` 同级 `tls/`）放入共享的 `bridge.crt`、`bridge.key` 与 `pinned_sha256.txt` 后，桥接端自动启用 TLS 1.2+（工作线程内握手，避免明文或挂起连接阻塞），客户端自动走 `https://` 并在发送任何 HTTP 请求及 `Authorization` 头前执行常量时间 DER 证书 SHA-256 指纹校验；不依赖公网 IP SAN，适合动态 IPv6 前缀与多机横向扩展（新增设备仅需复制同一套 3 个文件，详见 [`DEPLOY.md`](./DEPLOY.md)）。
-- **三级连接优先级**：`lan_mcp_client.py` 按 **IPv6 P2P 直连**（双方均具备 `2000::/3` 全球单播 IPv6 时）→ **LAN IPv4 / mDNS**（`_mcp._tcp.local.`）→ **可选 Cloudflare HTTPS 兜底**（通过 `--cf-url` / `CF_MCP_URL` / 可选 `peers.json` 指定，始终走系统 CA 与主机名校验）自动回退；`/lan/health` 返回 `global_ipv6`、`dual_stack`、`tls`、`tls_version`、`tls_cipher` 与 `cert_sha256`。
+- **三级连接优先级**：`lan_mcp_client.py` 按 **IPv6 P2P 直连**（双方均具备 `2000::/3` 全球单播 IPv6 时；mDNS 未命中时支持通过 `peers.json` 中可选的 `ipv6_host` / `ddns_host` 查询 `AAAA` 记录，过滤 Fake-IP 并自动回退 DoH `223.5.5.5/resolve` → `cloudflare-dns.com/dns-query`）→ **LAN IPv4 / mDNS**（`_mcp._tcp.local.`）→ **可选 Cloudflare HTTPS 兜底**（通过 `--cf-url` / `CF_MCP_URL` / 可选 `peers.json` 指定，始终走系统 CA 与主机名校验）自动回退；`/lan/health` 返回 `global_ipv6`、`dual_stack`、`tls`、`tls_version`、`tls_cipher` 与 `cert_sha256`。
 - **大文件传输建议**：对于数 GB 级的大文件，建议通过 **MCP 协同触发局域网流式 HTTP/HTTPS 磁盘到磁盘直传**（而非将文件编码为 base64 塞入 MCP JSON-RPC 响应），传输完成后再核对字节大小与 SHA-256。
 - **实测参考**：千兆局域网环境下（有线主机 → Wi-Fi 客户端，4 MiB 分块流式传输）传输 **9.11 GB (8.49 GiB)** ISO 耗时 **84.7 s**，平均速度 **107.6 MB/s (102.6 MiB/s / ~861 Mbps)**，字节大小与 SHA-256 完全一致。
 - **IPv6 P2P 实测参考**：
@@ -95,7 +95,7 @@ python lan-bridge/lan_mcp_client.py discover
 python lan-bridge/lan_mcp_client.py health --peer LAPTOP-01
 ```
 
-- **Worker 双鉴权（Cloudflare 兜底）**：`worker.js` 在 `/mcp` 上同时支持 OAuth 2.1 Access Token 与常量时间校验 `UPSTREAM_AUTH_KEY`（`timingSafeEqualStr`），在 `remote.toml` 同级放入 `peers.json`（示例：`{"LAPTOP-01": {"cf_url": "https://mcp-peer.example.com/mcp"}}`）即可启用第 3 级公网 HTTPS 回退。
+- **可选 `peers.json`（DDNS IPv6 与 Cloudflare 兜底）**：`worker.js` 在 `/mcp` 上同时支持 OAuth 2.1 Access Token 与常量时间校验 `UPSTREAM_AUTH_KEY`（`timingSafeEqualStr`）。参考 [`peers.json.example`](./peers.json.example) 在 `remote.toml` 同级创建被 `.gitignore` 忽略的 `peers.json`，可按主机名绑定可选 `"ipv6_host": "ipv6.your-host.example.com"`（用于 Tier 1 `ipv6` 回退）与 `"cf_url"`（用于第 3 级公网 HTTPS 回退）。规则模板见 [`lan-bridge/host-rule.example.md`](./lan-bridge/host-rule.example.md)，遵循「本机绑定本机的」原则，真实域名仅保存于本机、切勿入库。
 - **MCP `stdio` 代理与 `@<HOST>` 插件（无明文密钥配置）**：`lan-bridge/lan_mcp_stdio.py` 可在 Antigravity 的 `mcp_config.json` 中直接使用无 `-MCP` 后缀的 `<HOST>`（热加载，如 `DESKTOP-01` / `LAPTOP-01`），运行时读取本地 `remote.toml` 与 `tls/` 并自动三级回退；配合 `%USERPROFILE%\.gemini\config\plugins\<HOST>\`（`plugin.json` + 复用 `./assets/icon.svg` + `rules\<HOST>.md`）可在 `@` 菜单显示带 Windows 图标的主机入口且不污染 `/` 菜单（详见 [`DEPLOY.md`](./DEPLOY.md)）。
 > **Mihomo / Clash Fake-IP 提示**：脚本会自动排除 `198.18.0.0/15` 等虚拟 TUN 网段；若本机存在多块虚拟网卡（如 Hyper-V / VMware），可通过 `--lan-ip <物理局域网IP>` 或 `--subnet-prefix <网段前缀>`（例如环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET`）指定物理网卡 IP，确保 mDNS 绑定到真实局域网接口。
 

@@ -263,7 +263,7 @@ wscript lan-bridge\start-lan-mcp-hidden.vbs
 
 `lan-bridge/lan_mcp_client.py` 自动按以下优先级选择通道（检测到 `tls\pinned_sha256.txt` 或 `tls\bridge.crt` 时默认走 `https://` 并强制校验 DER 证书 SHA-256 指纹）：
 
-1. **Direct IPv6 P2P**：当**本机与对端**同时拥有全球单播 IPv6（`2000::/3`）时，优先直连 `https://[<peer-ipv6>]:8001/mcp`（mDNS TXT 记录 `ipv6` 自动携带，或通过 `--peer-ipv6` / `peers.json` 提供）。
+1. **Direct IPv6 P2P**：当**本机与对端**同时拥有全球单播 IPv6（`2000::/3`）时，优先直连 `https://[<peer-ipv6>]:8001/mcp`（mDNS TXT 记录 `ipv6` 自动携带；未命中时可通过 `--peer-ipv6` 或 `peers.json` 中可选的 `ipv6_host` / `ddns_host` 查询 `AAAA` 记录，自动过滤 Fake-IP 并回退 DoH `223.5.5.5/resolve` → `cloudflare-dns.com/dns-query`）。
 2. **LAN IPv4 / mDNS**：通过 `_mcp._tcp.local.` 在物理局域网内发现对端并连接 `https://<lan-ipv4>:8001/mcp`。
 3. **可选 Cloudflare HTTPS 兜底**：通过 `--cf-url`、环境变量 `CF_MCP_URL` 或可选本地 `peers.json` 指定对端公网 HTTPS URL（始终走系统 CA + 主机名校验，不走自签名指纹固定）。
 
@@ -287,17 +287,24 @@ python lan-bridge\lan_mcp_client.py health --peer LAPTOP-01 --tls-pin 0000000000
 ```
 
 
-#### 可选：配置 `peers.json`（第 3 级 Cloudflare HTTPS 兜底）
+#### 可选：配置 `peers.json`（DDNS IPv6 `AAAA` 回退与第 3 级 Cloudflare HTTPS 兜底）
 
-`worker.js` 在 `/mcp` 上已支持常量时间校验 `env.UPSTREAM_AUTH_KEY`（未命中时回落至既有 OAuth 2.1 Access Token 校验）。在 `remote.toml` 同级创建被 `.gitignore` 忽略的 `peers.json`：
+`worker.js` 在 `/mcp` 上已支持常量时间校验 `env.UPSTREAM_AUTH_KEY`（未命中时回落至既有 OAuth 2.1 Access Token 校验）。参考根目录 [`peers.json.example`](./peers.json.example) 在 `remote.toml` 同级创建被 `.gitignore` 忽略的 `peers.json`：
 
 ```json
 {
+  "DESKTOP-01": {
+    "ipv6_host": "ipv6.your-host.example.com",
+    "cf_url": "https://mcp-desktop.example.com/mcp"
+  },
   "LAPTOP-01": {
-    "cf_url": "https://mcp-peer.example.com/mcp"
+    "ipv6_host": "ipv6.your-peer.example.com",
+    "cf_url": "https://mcp-laptop.example.com/mcp"
   }
 }
 ```
+
+> **本机绑定本机原则**：若同时使用本机 Antigravity 规则文件（模板见 [`lan-bridge/host-rule.example.md`](./lan-bridge/host-rule.example.md)），每台机器的 `<HOST>.md` **只绑定该主机自己的 `ipv6_host` 域名**；真实域名仅保存于本机 `peers.json` 与本机规则中，禁止入库。
 
 #### 可选：接入 Antigravity 等 MCP 客户端（`lan_mcp_stdio.py`，无明文密钥）
 

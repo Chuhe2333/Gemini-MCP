@@ -140,12 +140,12 @@ def is_global_unicast_ipv6(ip_str: Optional[str]) -> bool:
     return addr.version == 6 and addr in GLOBAL_IPV6_NET and not addr.is_private
 
 
-def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: str = "192.168.1.") -> str:
+def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: str = "192.168.") -> str:
     if preferred:
         return preferred
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect((f"{subnet_prefix}1", 80))
+        s.connect(("192.0.2.1", 80))
         ip = s.getsockname()[0]
         s.close()
         if ip.startswith(subnet_prefix):
@@ -188,6 +188,101 @@ def detect_global_ipv6s() -> list[str]:
         pass
 
     return found
+
+
+def _dns_query_aaaa_udp(hostname: str, dns_server: str, timeout: float = 2.0) -> list[str]:
+    """Minimal zero-dependency DNS AAAA query (bypasses Fake-IP TUN DNS)."""
+    import random, struct
+    txid = random.randint(0, 0xFFFF)
+    header = struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0)
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in hostname.strip(".").split(".") if p) + b"\x00"
+    packet = header + qname + struct.pack("!HH", 28, 1)  # QTYPE=AAAA (28), QCLASS=IN (1)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(packet, (dns_server, 53))
+        data, _ = sock.recvfrom(4096)
+    finally:
+        sock.close()
+    if len(data) < 12 or struct.unpack("!H", data[:2])[0] != txid:
+        return []
+    qdcount, ancount = struct.unpack("!HH", data[4:8])
+    off = 12
+
+    def skip_name(pos: int) -> int:
+        while pos < len(data):
+            ln = data[pos]
+            if ln == 0:
+                return pos + 1
+            if (ln & 0xC0) == 0xC0:
+                return pos + 2
+            pos += 1 + ln
+        return pos
+
+    for _ in range(qdcount):
+        off = skip_name(off) + 4
+    results: list[str] = []
+    for _ in range(ancount):
+        off = skip_name(off)
+        if off + 10 > len(data):
+            break
+        rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", data[off:off + 10])
+        off += 10
+        rdata = data[off:off + rdlen]
+        off += rdlen
+        if rtype == 28 and rclass == 1 and rdlen == 16:
+            ip_str = socket.inet_ntop(socket.AF_INET6, rdata)
+            if is_global_unicast_ipv6(ip_str):
+                results.append(ip_str)
+    return results
+
+
+def _dns_query_aaaa_doh(hostname: str, url: str, timeout: float = 3.0) -> list[str]:
+    """Minimal zero-dependency DoH AAAA query (bypasses Fake-IP TUN UDP-53 hijacking)."""
+    import urllib.parse, urllib.request
+    full = f"{url}?name={urllib.parse.quote(hostname)}&type=AAAA"
+    req = urllib.request.Request(full, headers={"Accept": "application/dns-json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    results: list[str] = []
+    for ans in payload.get("Answer") or []:
+        if ans.get("type") == 28:
+            ip_str = str(ans.get("data", "")).strip()
+            if is_global_unicast_ipv6(ip_str):
+                results.append(ip_str)
+    return results
+
+
+def resolve_global_ipv6_host(hostname: Optional[str], timeout: float = 2.5) -> Optional[str]:
+    """Resolve a DDNS hostname to a real global unicast IPv6 (skipping Fake-IP)."""
+    if not hostname:
+        return None
+    clean = hostname.strip().strip("[]")
+    if not clean:
+        return None
+    try:
+        infos = socket.getaddrinfo(clean, None, socket.AF_INET6, socket.SOCK_STREAM)
+        for info in infos:
+            ip = info[4][0].split("%")[0]
+            if is_global_unicast_ipv6(ip):
+                return ip
+    except Exception:
+        pass
+    for doh_url in ("https://223.5.5.5/resolve", "https://cloudflare-dns.com/dns-query"):
+        try:
+            ips = _dns_query_aaaa_doh(clean, doh_url, timeout=max(timeout, 3.0))
+            if ips:
+                return ips[0]
+        except Exception:
+            continue
+    for ns in ("223.5.5.5", "119.29.29.29"):
+        try:
+            ips = _dns_query_aaaa_udp(clean, ns, timeout=timeout)
+            if ips:
+                return ips[0]
+        except Exception:
+            continue
+    return None
 
 
 def load_auth_key(config_path: Path) -> str:
@@ -417,7 +512,7 @@ def main() -> None:
     parser.add_argument("action", choices=["discover", "resolve", "health", "init", "probe-auth"])
     parser.add_argument("--config", required=True, help="Path to local remote.toml")
     parser.add_argument("--lan-ip", default=None, help="Physical LAN IPv4 for mDNS binding")
-    parser.add_argument("--peer", default=None, help="Target peer host name (e.g. DESKTOP-01 or LAPTOP-01)")
+    parser.add_argument("--peer", default=None, help="Target peer host name (e.g. HOST-B or HOST-A)")
     parser.add_argument("--peer-ipv6", default=None, help="Explicit peer global unicast IPv6")
     parser.add_argument("--peer-ip", default=None, help="Explicit peer LAN IPv4")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -457,7 +552,8 @@ def main() -> None:
             discovered = []
 
     if args.action == "discover":
-        print(json.dumps({"local_ip": lan_ip, "local_global_ipv6": local_ipv6s, "peers": discovered}, indent=2))
+        print(json.dumps({"local_ip": lan_ip, "local_global_ipv6": local_ipv6s,
+            "peer_ipv6_host": peer_ipv6_host, "peers": discovered}, indent=2))
         return
 
     matched = None
@@ -469,7 +565,10 @@ def main() -> None:
     elif discovered:
         matched = discovered[0]
 
+    peer_ipv6_host = mapped.get("ipv6_host") or mapped.get("ddns_host")
     peer_ipv6 = args.peer_ipv6 or (matched.get("ipv6") if matched else None) or mapped.get("ipv6")
+    if not peer_ipv6 and peer_ipv6_host:
+        peer_ipv6 = resolve_global_ipv6_host(peer_ipv6_host, timeout=min(args.timeout, 2.5))
     peer_lan_ip = args.peer_ip or (matched.get("ip") if matched else None) or mapped.get("lan_ip")
     port = (matched.get("port") if matched else None) or mapped.get("port") or args.port
     cf_url = args.cf_url or mapped.get("cf_url")

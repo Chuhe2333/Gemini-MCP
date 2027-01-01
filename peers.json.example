@@ -1,0 +1,10 @@
+{
+  "DESKTOP-01": {
+    "ipv6_host": "ipv6.your-host.example.com",
+    "cf_url": "https://mcp-desktop.example.com/mcp"
+  },
+  "LAPTOP-01": {
+    "ipv6_host": "ipv6.your-peer.example.com",
+    "cf_url": "https://mcp-laptop.example.com/mcp"
+  }
+}
