@@ -255,6 +255,38 @@ lan-bridge\start-lan-mcp.cmd
 wscript lan-bridge\start-lan-mcp-hidden.vbs
 ```
 
+#### 配置登录自启计划任务（推荐，独立于 Cloudflare 隧道任务）
+
+```powershell
+$dir = 'C:\path\to\<HOST>-MCP'
+$vbs = Join-Path $dir 'start-lan-mcp-hidden.vbs'
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //NoLogo `"$vbs`"" -WorkingDirectory $dir
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
+Register-ScheduledTask -TaskName '<HOST>-LAN-MCP' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
+```
+
+> **关键踩坑（`-RunLevel Highest`）**：不要使用默认 `Limited` 权限注册。在 `C:\Program Files\` 下，`start-lan-mcp.cmd` 的日志重定向在非提权上下文中可能静默失败，表现为 `LastTaskResult=0` 但 `:8001` 没有任何监听进程。注册后务必执行下方「实测触发验证」。
+
+实测触发验证（每台机器均须执行一次）：
+
+```powershell
+# 1) 停掉旧的 lan_mcp_bridge.py，确认 :8001 已释放
+Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" | Where-Object { $_.CommandLine -match 'lan_mcp_bridge' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Start-Sleep -Seconds 1
+netstat -ano | findstr :8001
+
+# 2) 通过计划任务拉起并检查双栈监听、单实例及错误日志
+Start-ScheduledTask -TaskName '<HOST>-LAN-MCP'
+Start-Sleep -Seconds 4
+netstat -ano | findstr :8001
+Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" | Where-Object { $_.CommandLine -match 'lan_mcp_bridge' } | Select-Object ProcessId, ParentProcessId, CreationDate
+Get-Content (Join-Path $dir 'lan_mcp_bridge.error.log') -Tail 10
+```
+
+确认 `0.0.0.0:8001` 与 `[::]:8001` 均处于 `LISTENING`、`lan_mcp_bridge.log` 输出 `dual_stack=True tls=on`、无多开实例（`uv` 环境下父子 `python.exe` 属正常单实例，应仅有一个监听 PID）且 `lan_mcp_bridge.error.log` 无新增报错。
+
 访问控制：
 - **IPv4**：允许 RFC 1918 私有局域网、回环及可选 Cloudflare Mesh / CGNAT 网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8`、`100.96.0.0/12`，自动解包 `::ffff:x.x.x.x`，公网 IPv4 返回 `403`）。
 - **IPv6**：允许 `::1/128`、`fc00::/7`、`fe80::/10` 及全球单播 `2000::/3`（严格受 TLS + 共享 Bearer Token 常量时间校验保护，无 Token / 错误 Token 返回 `401`）。
@@ -390,7 +422,8 @@ description: 目标主机 <HOST> — 将桌面、文件、PowerShell、进程等
 
 ### B.7 AI 必读注意事项（Gotchas）
 
-- **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；若使用 Cloudflare Mesh / `100.96.0.0/12` 等网段，需在 TUN 配置中将其加入 `route-exclude-address`。主机有多块虚拟网卡时，可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡。
+- **Mihomo / Clash TUN 共存**：保持用户代理正常运行。脚本默认排除 `198.18.0.0/15` 等 Fake-IP/虚拟网卡网段；解析 `peers.json` 中的可选 `ipv6_host` / `ddns_host` 时，仅接受 `2000::/3` 全球单播 IPv6，遇到 Fake-IP（如 `fdfe:dcba:9876::*`）会自动过滤并回退 DoH（`223.5.5.5/resolve` → `cloudflare-dns.com/dns-query`）。若使用 Cloudflare Mesh / `100.96.0.0/12` 等网段，需在 TUN 配置中将其加入 `route-exclude-address`。主机有多块虚拟网卡时，可通过 `--lan-ip <物理局域网IP>`、`--subnet-prefix <前缀>` 或环境变量 `LAN_MCP_IP` / `LAN_MCP_SUBNET` 强制绑定到物理网卡。
+- **计划任务提权坑位**：`lan_mcp_bridge.py` 的登录自启任务（`<HOST>-LAN-MCP`）必须设置 `-RunLevel Highest`，否则 `start-lan-mcp.cmd` 在 `C:\Program Files\` 下重定向日志可能静默失败（`LastTaskResult=0` 但进程未拉起）。
 - **Windows 防火墙**：**未经用户明确同意，严禁修改 Windows 防火墙规则**。注意在 `Public`（公用）Wi-Fi 网络配置下 ICMP ping 可能被拦截，但这不影响 TCP `8001` 与 mDNS 正常工作，请优先用 TCP / HTTPS 探测判断连通性。
 - **大文件传输原则**：对于数百 MB 至数 GB 级文件，**严禁**将 Base64 塞进 MCP JSON-RPC / SSE 响应中。应通过 MCP 协同触发**临时流式 HTTP/HTTPS 磁盘到磁盘直传**（发送端临时监听、白名单限定对端 IP，可选复用同一 TLS 证书），完成后校验字节大小与 SHA-256 并立即清理临时发送端与测试文件。
 
@@ -404,7 +437,10 @@ description: 目标主机 <HOST> — 将桌面、文件、PowerShell、进程等
    - 无 Token → `401`
    - 错误 Token → `401`
    - 合法共享 Token → `200`（且 `valid_body_host` 与对端主机名一致，记录 `tls.version` / `tls.cipher`）
-4. **双向 `/lan/health` 与 `/mcp` `initialize`**：确认 `dual_stack`、`tls` 符合预期，且记录最终命中的 `tier`（`ipv6` / `lan_ipv4` / `cloudflare`）。
+4. **双向三层连通性验证（IPv6 DDNS + DoH / IPv4 mDNS / Cloudflare HTTPS）**：
+   - **IPv6（DDNS + DoH）**：`python lan-bridge\lan_mcp_client.py health --peer <PEER>`，确认 `ipv6_host`（如 `ipv6.your-host.example.com`）已过滤 Fake-IP 并解析为 `2000::/3` 全球单播 IPv6，直连 `:8001` 返回 `200`（`TLSv1.3` + 指纹校验通过）。
+   - **IPv4（mDNS）**：`python lan-bridge\lan_mcp_client.py discover`，确认命中 `<PEER>._mcp._tcp.local.` 且携带 TXT `ipv6` 与 `tls=1`，经 LAN IPv4 访问 `:8001/lan/health` 返回 `200`。
+   - **Cloudflare HTTPS**：确认 Cloudflare Tunnel 状态为 `healthy`，并对 `https://mcp-peer.example.com/mcp` 发送 `initialize` 返回 `200`（含 `serverInfo`）；若 `lan_mcp_client.py` 走三级回退，记录最终命中的 `tier`（`ipv6` / `lan_ipv4` / `cloudflare`）。
 5. **隐私复核**：确认未在对话中输出任何明文 `auth_key` / Token / 私钥，未将 `remote.toml` / `oauth-credentials.json` / `peers.json` / `tls/` 提交至 Git。
 
 ---
