@@ -455,8 +455,9 @@ def main() -> None:
         b"transport": b"streamable-http",
         b"proto": b"2",
     }
-    if g6:
-        props[b"ipv6"] = g6[0].encode("utf-8")
+    # Do not advertise a frozen startup IPv6 address in mDNS TXT records;
+    # ISP prefix rotation would leave clients with a stale address. Peers resolve
+    # fresh global IPv6 addresses via DDNS/DoH or /lan/health instead.
     if cert_fp:
         props[b"tls"] = b"1"
         props[b"cert_sha256"] = cert_fp.encode("ascii")

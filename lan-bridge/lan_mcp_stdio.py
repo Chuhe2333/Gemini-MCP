@@ -5,7 +5,7 @@
 - Local mode (--local): relays JSON-RPC over Streamable HTTP to http://127.0.0.1:8000/mcp.
 - Peer mode (--peer <NAME>): uses lan_mcp_client.py discovery and 3-tier fallback
   (IPv6 HTTPS + strict SHA-256 pin -> LAN IPv4/mDNS HTTPS + strict SHA-256 pin -> optional CF HTTPS).
-- Caches the active peer candidate and Mcp-Session-Id; automatically re-resolves on connection failure.
+- Resolves fresh peer candidates on every request (no stale IPv6/candidate caching); caches only Mcp-Session-Id.
 - Strictly writes only JSON-RPC messages to stdout (all diagnostics go to stderr).
 """
 
@@ -136,6 +136,12 @@ class McpStdioProxy:
             matched = discovered[0]
 
         peer_ipv6 = (matched.get("ipv6") if matched else None) or mapped.get("ipv6")
+        if not peer_ipv6:
+            peer_ipv6_host = mapped.get("ipv6_host") or mapped.get("ddns_host")
+            if peer_ipv6_host:
+                peer_ipv6 = client.resolve_global_ipv6_host(
+                    peer_ipv6_host, timeout=min(self.discovery_timeout, 3.0)
+                )
         peer_lan_ip = (matched.get("ip") if matched else None) or mapped.get("lan_ip")
         port = (matched.get("port") if matched else None) or mapped.get("port") or client.DEFAULT_PORT
         cf_url = self.cf_url or mapped.get("cf_url")
@@ -197,50 +203,40 @@ class McpStdioProxy:
             self.session_id = None
 
         body_bytes = json.dumps(msg, ensure_ascii=False).encode("utf-8")
-        candidates: list[dict] = []
-        if self.active_candidate is not None:
-            candidates.append(self.active_candidate)
-        if not candidates:
-            candidates = self._resolve_candidates()
+        # Always resolve fresh candidates so rotated IPv6 prefixes are never stuck on a cached target.
+        candidates = self._resolve_candidates()
+        self.active_candidate = None
 
         errors: list[str] = []
-        tried_refresh = self.active_candidate is None
-        while True:
-            for cand in candidates:
-                try:
-                    status, ctype, raw, new_sid = self._post_mcp(cand, body_bytes)
-                    if status == 404 and self.session_id and self.last_init_msg and msg.get("method") != "initialize":
-                        # Session expired; reset and let caller retry if needed
-                        self.session_id = None
-                    if new_sid:
-                        self.session_id = new_sid
-                    self.active_candidate = cand
-                    if status == 202 or not raw.strip():
-                        return []
-                    if status >= 400:
-                        errors.append(f"{cand['tier']} HTTP {status}")
-                        if "id" in msg:
-                            return [json.dumps({
-                                "jsonrpc": "2.0",
-                                "id": msg["id"],
-                                "error": {
-                                    "code": -32000,
-                                    "message": f"Upstream MCP returned HTTP {status} via {cand['tier']}",
-                                },
-                            })]
-                        return []
-                    if "text/event-stream" in ctype.lower():
-                        return _parse_sse_messages(raw)
-                    return [raw.strip()]
-                except Exception as exc:
-                    errors.append(f"{cand['tier']}:{type(exc).__name__}")
-                    if cand is self.active_candidate:
-                        self.active_candidate = None
-            if not tried_refresh:
-                tried_refresh = True
-                candidates = self._resolve_candidates()
-                continue
-            break
+        for cand in candidates:
+            try:
+                status, ctype, raw, new_sid = self._post_mcp(cand, body_bytes)
+                if status == 404 and self.session_id and self.last_init_msg and msg.get("method") != "initialize":
+                    # Session expired; reset and let caller retry if needed
+                    self.session_id = None
+                if new_sid:
+                    self.session_id = new_sid
+                self.active_candidate = cand
+                if status == 202 or not raw.strip():
+                    return []
+                if status >= 400:
+                    errors.append(f"{cand['tier']} HTTP {status}")
+                    if "id" in msg:
+                        return [json.dumps({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "error": {
+                                "code": -32000,
+                                "message": f"Upstream MCP returned HTTP {status} via {cand['tier']}",
+                            },
+                        })]
+                    return []
+                if "text/event-stream" in ctype.lower():
+                    return _parse_sse_messages(raw)
+                return [raw.strip()]
+            except Exception as exc:
+                errors.append(f"{cand['tier']}:{type(exc).__name__}")
+                self.active_candidate = None
 
         if "id" in msg:
             return [json.dumps({
