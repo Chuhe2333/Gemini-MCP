@@ -35,6 +35,7 @@ import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
+from urllib.parse import parse_qs, unquote, urlparse
 
 from zeroconf import IPVersion, ServiceInfo, Zeroconf
 
@@ -69,6 +70,49 @@ HOP_BY_HOP_HEADERS = frozenset({
     "upgrade",
     "content-length",
 })
+
+
+TRANSFER_CHUNK_SIZE = 1024 * 1024  # 1 MiB streaming reads to disk
+BLOCKED_TRANSFER_FILENAMES = frozenset({
+    "remote.toml",
+    "oauth-credentials.json",
+    "bridge.key",
+    "bridge.crt",
+    "peers.json",
+    ".env",
+})
+
+
+def validate_transfer_path(raw_path: str, transfer_root: Optional[Path] = None) -> Path:
+    if not isinstance(raw_path, str):
+        raise ValueError("Transfer path must be a string")
+    cleaned = raw_path.strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("Invalid transfer path")
+    p = Path(cleaned)
+    if not p.is_absolute():
+        raise ValueError("Transfer path must be absolute")
+    resolved = Path(os.path.realpath(str(p)))
+    if resolved.name.lower() in BLOCKED_TRANSFER_FILENAMES:
+        raise ValueError(f"Refusing transfer targeting protected file '{resolved.name}'")
+    if transfer_root is not None:
+        root_resolved = Path(os.path.realpath(str(transfer_root)))
+        try:
+            resolved.relative_to(root_resolved)
+        except ValueError as exc:
+            raise ValueError("Transfer path is outside allowed transfer root") from exc
+    return resolved
+
+
+def compute_file_sha256(path: Path, chunk_size: int = TRANSFER_CHUNK_SIZE) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        while True:
+            chunk = fp.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
 
 
 def detect_lan_ip(preferred: Optional[str] = None, subnet_prefix: str = "192.168.1.") -> str:
@@ -258,6 +302,7 @@ def make_handler(
     dual_stack: bool,
     tls_enabled: bool,
     cert_sha256: Optional[str],
+    transfer_root: Optional[Path] = None,
 ):
     class LanMcpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -331,6 +376,154 @@ def make_handler(
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     },
                 )
+                return
+
+            parsed_url = urlparse(self.path)
+            if parsed_url.path == "/transfer/stat" and self.command in ("GET", "POST"):
+                try:
+                    if self.command == "GET":
+                        qs = parse_qs(parsed_url.query)
+                        raw_path = (qs.get("path") or [""])[0]
+                        want_hash = (qs.get("hash") or ["0"])[0] in ("1", "true", "yes")
+                    else:
+                        cl = int(self.headers.get("Content-Length", "0") or "0")
+                        payload = json.loads(self.rfile.read(cl).decode("utf-8")) if cl > 0 else {}
+                        raw_path = str(payload.get("path", ""))
+                        want_hash = bool(payload.get("hash", False))
+                    target = validate_transfer_path(raw_path, transfer_root)
+                    part_path = Path(f"{target}.part")
+                    exists = target.is_file()
+                    size = target.stat().st_size if exists else 0
+                    sha256 = compute_file_sha256(target) if (exists and want_hash) else None
+                    part_exists = part_path.is_file()
+                    part_size = part_path.stat().st_size if part_exists else 0
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "path": str(target),
+                            "exists": exists,
+                            "size": size,
+                            "sha256": sha256,
+                            "part_exists": part_exists,
+                            "part_size": part_size,
+                        },
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"Transfer stat error: {type(exc).__name__}"})
+                return
+
+            if parsed_url.path == "/transfer/upload" and self.command == "POST":
+                try:
+                    raw_path = unquote(self.headers.get("X-Transfer-Path", ""))
+                    target = validate_transfer_path(raw_path, transfer_root)
+                    if target.is_dir():
+                        self._send_json(400, {"ok": False, "error": "Destination path is a directory"})
+                        return
+                    try:
+                        offset = int(self.headers.get("X-Transfer-Offset", "0") or "0")
+                    except ValueError:
+                        self._send_json(400, {"ok": False, "error": "Invalid X-Transfer-Offset"})
+                        return
+                    if offset < 0:
+                        self._send_json(400, {"ok": False, "error": "Offset must be non-negative"})
+                        return
+                    overwrite = self.headers.get("X-Transfer-Overwrite", "0").lower() in ("1", "true", "yes")
+                    is_final = self.headers.get("X-Transfer-Final", "0").lower() in ("1", "true", "yes")
+                    expected_sha = (self.headers.get("X-Transfer-Sha256") or "").strip().lower()
+                    content_length = int(self.headers.get("Content-Length", "0") or "0")
+                    if content_length < 0:
+                        self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+                        return
+
+                    if target.exists() and not overwrite and offset == 0:
+                        part_path = Path(f"{target}.part")
+                        if not part_path.exists():
+                            self._send_json(409, {"ok": False, "error": "Destination exists and overwrite is false"})
+                            return
+
+                    part_path = Path(f"{target}.part")
+                    part_path.parent.mkdir(parents=True, exist_ok=True)
+                    if offset == 0:
+                        mode = "wb"
+                    else:
+                        if not part_path.is_file():
+                            self._send_json(409, {"ok": False, "error": "Part file missing for resume", "part_size": 0})
+                            return
+                        cur_size = part_path.stat().st_size
+                        if cur_size < offset:
+                            self._send_json(409, {"ok": False, "error": "Offset exceeds part file size", "part_size": cur_size})
+                            return
+                        mode = "r+b"
+
+                    chunk_hash = hashlib.sha256()
+                    written = 0
+                    remaining = content_length
+                    with part_path.open(mode) as fp:
+                        if offset > 0:
+                            fp.seek(offset)
+                            fp.truncate(offset)
+                        while remaining > 0:
+                            data = self.rfile.read(min(TRANSFER_CHUNK_SIZE, remaining))
+                            if not data:
+                                break
+                            fp.write(data)
+                            chunk_hash.update(data)
+                            written += len(data)
+                            remaining -= len(data)
+
+                    if remaining != 0:
+                        self._send_json(400, {"ok": False, "error": "Incomplete request body", "written": written})
+                        return
+
+                    part_size = part_path.stat().st_size
+                    full_sha: Optional[str] = None
+                    sha_match: Optional[bool] = None
+                    finalized = False
+
+                    if is_final:
+                        full_sha = compute_file_sha256(part_path)
+                        if expected_sha:
+                            sha_match = hmac.compare_digest(full_sha, expected_sha)
+                            if not sha_match:
+                                self._send_json(
+                                    422,
+                                    {
+                                        "ok": False,
+                                        "error": "SHA-256 mismatch; keeping .part file",
+                                        "path": str(target),
+                                        "part_path": str(part_path),
+                                        "part_size": part_size,
+                                        "expected_sha256": expected_sha,
+                                        "actual_sha256": full_sha,
+                                        "sha256_match": False,
+                                    },
+                                )
+                                return
+                        os.replace(part_path, target)
+                        finalized = True
+
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "path": str(target),
+                            "part_path": None if finalized else str(part_path),
+                            "offset": offset,
+                            "written": written,
+                            "part_size": part_size,
+                            "chunk_sha256": chunk_hash.hexdigest().lower(),
+                            "finalized": finalized,
+                            "sha256": full_sha,
+                            "sha256_match": sha_match,
+                        },
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"Transfer upload error: {type(exc).__name__}"})
                 return
 
             content_length = int(self.headers.get("Content-Length", "0") or "0")
@@ -408,6 +601,7 @@ def main() -> None:
     parser.add_argument("--tls-cert", default=None, help="Path to PEM TLS certificate")
     parser.add_argument("--tls-key", default=None, help="Path to PEM TLS private key")
     parser.add_argument("--no-tls", action="store_true", help="Disable TLS even if cert/key exist")
+    parser.add_argument("--transfer-root", default=os.environ.get("LAN_MCP_TRANSFER_ROOT"), help="Optional root directory restricting /transfer/* paths")
     args = parser.parse_args()
 
     host_name = args.name
@@ -416,6 +610,7 @@ def main() -> None:
     lan_ip = detect_lan_ip(args.lan_ip)
     g6 = detect_global_ipv6s()
     tls_cert, tls_key = resolve_tls_paths(config_path, args.tls_cert, args.tls_key, args.no_tls)
+    transfer_root = Path(args.transfer_root) if args.transfer_root else None
 
     placeholder_handler = make_handler(
         host_name=host_name,
@@ -427,6 +622,7 @@ def main() -> None:
         dual_stack=args.bind == "::" or ":" in args.bind,
         tls_enabled=bool(tls_cert and tls_key),
         cert_sha256=None,
+        transfer_root=transfer_root,
     )
     server, actual_bind, dual_stack, cert_fp = create_server(
         args.bind,
@@ -445,6 +641,7 @@ def main() -> None:
         dual_stack=dual_stack,
         tls_enabled=bool(cert_fp),
         cert_sha256=cert_fp,
+        transfer_root=transfer_root,
     )
 
     props = {
