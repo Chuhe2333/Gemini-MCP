@@ -582,7 +582,10 @@ def Session(action: str = "status", session_id: int | None = None) -> str:
         user32.EnumDisplayMonitors(0, 0, MONITORENUMPROC(_mon_cb), 0)
 
         pt = POINT()
-        cursor_ok = bool(user32.GetCursorPos(ctypes.byref(pt)))
+        fresh_user32 = ctypes.WinDLL("user32", use_last_error=True)
+        fresh_user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+        fresh_user32.GetCursorPos.restype = wintypes.BOOL
+        cursor_ok = bool(fresh_user32.GetCursorPos(ctypes.byref(pt)))
 
         return json.dumps(
             {
